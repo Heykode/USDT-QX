@@ -71,15 +71,15 @@ func TestDefaultRateEndpointFallbackKeepsValidatedSourceIdentity(t *testing.T) {
 			if primary == "valid" {
 				want = 0.14
 			}
-			if got := GetRateForCoin("usdt", "cny"); got != want {
+			if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != want {
 				t.Fatalf("rate=%v, want %v", got, want)
 			}
 			ResetRateCacheRuntime()
-			if got := GetRateForCoin("usdt", "cny"); got != want {
+			if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != want {
 				t.Fatalf("restored rate=%v, want %v", got, want)
 			}
-			status := GetRateStatus().Bases[0]
-			if status.SourceURL != DefaultRateAPIURL || !status.IsUsable || status.QuoteDate != "2026-11-16" || status.ExpiresAt == nil || !status.ExpiresAt.Equal(time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)) {
+			status := func() RateCacheSnapshot { row, _ := loadRateCacheSnapshot("cny"); return row }()
+			if status.SourceURL != DefaultRateAPIURL || !isRateCacheUsable(status, rateNow()) || status.QuoteDate != "2026-11-16" || status.ExpiresAt == nil || !status.ExpiresAt.Equal(time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)) {
 				t.Fatalf("fallback changed cache identity or validity: %+v", status)
 			}
 			wantFallback := int32(1)
@@ -106,7 +106,7 @@ func TestInvalidDefaultFallbackCannotRenewExpiredQuote(t *testing.T) {
 				}
 				return rateResponse(r, body), nil
 			})
-			if got := GetRateForCoin("usdt", "cny"); got != 0 {
+			if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0 {
 				t.Fatalf("invalid fallback yielded payable rate %v", got)
 			}
 			row, _ := loadRateCacheSnapshot("cny")
@@ -128,7 +128,7 @@ func TestCustomRateEndpointNeverUsesBuiltInFallback(t *testing.T) {
 		}
 		return nil, errors.New("offline")
 	})
-	if got := GetRateForCoin("usdt", "cny"); got != 0 || calls.Load() != 1 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0 || calls.Load() != 1 {
 		t.Fatalf("custom source fallback: rate=%v calls=%d", got, calls.Load())
 	}
 }
@@ -150,17 +150,17 @@ func TestInFlightDefaultFallbackCannotOverwriteChangedSource(t *testing.T) {
 			return rateResponse(r, `{"date":"2026-11-16","cny":{"usdt":0.15}}`), nil
 		}
 	})
-	go func() { done <- RefreshRateBase("cny", true) }()
+	go func() { done <- refreshRateBaseForCoin("cny", "", true) }()
 	<-started
 	setSource("https://new.test")
-	current := RefreshRateBase("cny", true)
+	current := refreshRateBaseForCoin("cny", "", true)
 	close(release)
 	old := <-done
 	if !current.OK || old.OK || !strings.Contains(old.Error, "source changed") {
 		t.Fatalf("current=%+v old=%+v", current, old)
 	}
 	ResetRateCacheRuntime()
-	if got := GetRateForCoin("usdt", "cny"); got != 0.15 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.15 {
 		t.Fatalf("late fallback overwrote current source: %v", got)
 	}
 }
@@ -179,7 +179,7 @@ func TestDefaultRateTimeoutLeavesTimeForFallbackAndBoundsTotal(t *testing.T) {
 				return nil, r.Context().Err()
 			})
 			start := time.Now()
-			rate := GetRateForCoin("usdt", "cny")
+			rate := getLegacyRateForCoin("usdt", "cny", RateModeAuto)
 			if elapsed := time.Since(start); elapsed > defaultRateFetchTimeout+time.Second {
 				t.Fatalf("refresh exceeded total deadline: %s", elapsed)
 			}

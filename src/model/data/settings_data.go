@@ -190,6 +190,7 @@ func DeleteSetting(key string) error {
 // sensitiveSettingKeys lists keys that must never be returned to API callers.
 var sensitiveSettingKeys = []string{
 	config.VerifiedRateSettingKey,
+	config.LegacyVerifiedRateSettingKey,
 	mdb.SettingKeyJwtSecret,
 	mdb.SettingKeyInitAdminPasswordPlain,
 	mdb.SettingKeyInitAdminPasswordHash,

@@ -76,7 +76,9 @@ var (
 	rateNow            = time.Now
 )
 
-func GetRateMode() string {
+func GetRateMode() string { cfg, _ := GetVerifiedRateConfig(); return cfg.mode() }
+
+func legacyRateMode() string {
 	if strings.EqualFold(strings.TrimSpace(settingsRateMode()), RateModeAuto) {
 		return RateModeAuto
 	}
@@ -158,13 +160,19 @@ func GetUsdtRate() float64 {
 }
 
 func RefreshRateBase(base string, force bool) RateRefreshResult {
-	if cfg, err := GetVerifiedRateConfig(); GetRateMode() == RateModeAuto && (err != nil || cfg.Enabled) {
-		if err != nil {
-			return RateRefreshResult{Base: normalizeRateKey(base), Error: err.Error()}
-		}
-		return refreshVerifiedRateBase(base, cfg, force)
+	c, err := GetVerifiedRateConfig()
+	base = normalizeRateKey(base)
+	if err != nil {
+		return RateRefreshResult{Base: base, Error: err.Error()}
 	}
-	return refreshRateBaseForCoin(base, "", force)
+	if c.Enabled {
+		return refreshVerifiedRateBase(base, c, force)
+	}
+	rate, _ := fixedOrderQuote(c, base)
+	if rate <= 0 {
+		return RateRefreshResult{Base: base, Error: "no configured fixed price for this currency"}
+	}
+	return RateRefreshResult{Base: base, OK: true, Skipped: true, SourceURL: "fixed", Rates: map[string]float64{"usdt": rate}}
 }
 
 func refreshRateBaseForCoin(base string, requiredCoin string, force bool) RateRefreshResult {
@@ -389,63 +397,9 @@ func rateQuoteValidity(payload map[string]json.RawMessage, source string, now ti
 }
 
 func GetRateStatus() RateStatus {
-	if cfg, err := GetVerifiedRateConfig(); GetRateMode() == RateModeAuto && (err != nil || cfg.Enabled) {
-		return verifiedLegacyStatus()
-	}
-	snapshots := listRateCacheSnapshots()
-	now := rateNow()
-	bases := make([]RateBaseStatus, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		bases = append(bases, RateBaseStatus{
-			Base:          snapshot.Base,
-			Rates:         cloneRates(snapshot.Rates),
-			SourceURL:     snapshot.SourceURL,
-			IsStale:       isRateCacheStale(snapshot, now),
-			IsUsable:      isRateCacheUsable(snapshot, now),
-			QuoteDate:     snapshot.QuoteDate,
-			ExpiresAt:     snapshot.ExpiresAt,
-			LastSuccessAt: snapshot.LastSuccessAt,
-			LastAttemptAt: snapshot.LastAttemptAt,
-			LastRefreshOK: snapshot.LastRefreshOK,
-			LastError:     snapshot.LastError,
-		})
-	}
-	return RateStatus{
-		Mode:            GetRateMode(),
-		APIURL:          GetRateApiUrl(),
-		CacheTTLSeconds: GetRateCacheTTLSeconds(),
-		Bases:           bases,
-	}
+	return verifiedLegacyStatus()
 }
-
-func KnownRateBases() []string {
-	if cfg, err := GetVerifiedRateConfig(); err == nil && cfg.Enabled && GetRateMode() == RateModeAuto {
-		return []string{cfg.Currency}
-	}
-	set := make(map[string]struct{})
-	for _, snapshot := range listRateCacheSnapshots() {
-		if snapshot.Base != "" {
-			set[snapshot.Base] = struct{}{}
-		}
-	}
-	var forced map[string]json.RawMessage
-	if json.Unmarshal([]byte(settingsForcedRateList()), &forced) == nil {
-		for base := range forced {
-			if normalized := normalizeRateKey(base); normalized != "" {
-				set[normalized] = struct{}{}
-			}
-		}
-	}
-	if len(set) == 0 {
-		set["cny"] = struct{}{}
-	}
-	bases := make([]string, 0, len(set))
-	for base := range set {
-		bases = append(bases, base)
-	}
-	sort.Strings(bases)
-	return bases
-}
+func KnownRateBases() []string { c, _ := GetVerifiedRateConfig(); return []string{c.Currency} }
 
 func ResetRateCacheRuntime() {
 	resetVerifiedRateMemory()
@@ -455,8 +409,11 @@ func ResetRateCacheRuntime() {
 }
 
 func getForcedRateForCoin(coin string, base string) float64 {
+	return forcedRateFromTable(settingsForcedRateList(), coin, base)
+}
+func forcedRateFromTable(raw, coin, base string) float64 {
 	var rates map[string]map[string]float64
-	if json.Unmarshal([]byte(settingsForcedRateList()), &rates) != nil {
+	if json.Unmarshal([]byte(raw), &rates) != nil {
 		return 0
 	}
 	for configuredBase, coins := range rates {

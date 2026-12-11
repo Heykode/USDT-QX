@@ -147,8 +147,9 @@ func TestVerifiedRateDiscountAndOldOrderSurvivePause(t *testing.T) {
 func TestCheckoutExposesOnlyStoredConversionRate(t *testing.T) {
 	for _, tc := range []struct{ name, quote, want string }{
 		{"fixed", `{"mode":"fixed","coin":"usdt","base":"cny","rate":0.125}`, "0.125"},
+		{"free", `{"mode":"auto_verified","source_profile":"free","coin":"usdt","rate":0.125,"verification":{"base":"cny"}}`, "0.125"},
 		{"verified", `{"mode":"auto_verified","coin":"usdt","rate":0.125,"verification":{"base":"cny","config_id":"private-config","last_error":"internal-detail"}}`, "0.125"},
-		{"fallback", `{"mode":"fixed_fallback","coin":"usdt","base":"cny","rate":0.125,"fallback_reason":"internal-detail"}`, "0.125"},
+		{"fallback", `{"mode":"fixed_fallback","source_profile":"free","coin":"usdt","base":"cny","rate":0.125,"fallback_reason":"internal-detail"}`, "0.125"},
 		{"legacy missing", "", ""},
 		{"malformed", `{`, ""},
 		{"wrong coin", `{"coin":"btc","base":"cny","rate":0.125}`, ""},
@@ -159,6 +160,9 @@ func TestCheckoutExposesOnlyStoredConversionRate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			order := &mdb.Orders{Token: "USDT", Currency: "CNY", Amount: 200, ActualAmount: 25.0001, RateQuote: tc.quote}
 			got := buildCheckoutResponse(order)
+			if (got.RateSourceProfile == "free") != (tc.name == "free") {
+				t.Fatal("wrong order source attribution")
+			}
 			if got.ConversionRate != tc.want || got.ActualAmount != order.ActualAmount {
 				t.Fatalf("incorrect checkout rate or changed payable amount: %+v", got)
 			}

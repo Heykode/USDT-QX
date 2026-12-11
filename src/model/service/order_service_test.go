@@ -3,7 +3,6 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"strings"
@@ -267,42 +266,20 @@ func TestCreateTransactionStoresNormalizedMerchantAmount(t *testing.T) {
 	}
 }
 
-func TestCreateTransactionUsesRateAPIWhenForcedSettingIsNotPositive(t *testing.T) {
+func TestCreateUSDTTransactionRejectsUnreviewedLegacyAutomaticPolicy(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
-
-	installMockHTTPClient(t, func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/cny.json" {
-			t.Fatalf("rate api path = %s, want /cny.json", r.URL.Path)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"cny":{"usdt":0.14635}}`)),
-			Request:    r,
-		}, nil
-	})
-
-	if err := data.SetSetting("rate", "rate.forced_rate_list", `{"cny":{"usdt":0}}`, "json"); err != nil {
-		t.Fatalf("set rate.forced_rate_list: %v", err)
+	if err := data.SetSetting("rate", "rate.mode", "auto", "string"); err != nil {
+		t.Fatal(err)
 	}
-	if err := data.SetSetting("rate", "rate.api_url", "https://rate.example.test", "string"); err != nil {
-		t.Fatalf("set rate.api_url: %v", err)
-	}
-	if err := data.SetSetting("rate", "rate.mode", config.RateModeAuto, "string"); err != nil {
-		t.Fatalf("set rate.mode: %v", err)
+	if err := data.EnsureUSDTPricing(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := data.AddWalletAddress("wallet_1"); err != nil {
-		t.Fatalf("add wallet: %v", err)
+		t.Fatal(err)
 	}
-
-	resp, err := CreateTransaction(newCreateTransactionRequest("order_api_rate_1", 10), nil)
-	if err != nil {
-		t.Fatalf("create transaction: %v", err)
-	}
-	if got := fmt.Sprintf("%.2f", resp.ActualAmount); got != "1.46" {
-		t.Fatalf("actual amount = %s, want 1.46", got)
+	if _, err := CreateTransaction(newCreateTransactionRequest("unreviewed", 10), nil); err == nil {
+		t.Fatal("created order without dual-source verification")
 	}
 }
 
@@ -388,51 +365,6 @@ func TestCreateTransactionFailsWhenRateAPIUnavailableAndForcedSettingIsNotPositi
 	var count int64
 	if err := dao.Mdb.Model(&mdb.Orders{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("unavailable rates created an order: count=%d err=%v", count, err)
-	}
-}
-
-func TestCreateTransactionWithOfficialRateFallbackLocksCheckoutPrice(t *testing.T) {
-	cleanup := testutil.SetupTestDatabases(t)
-	defer cleanup()
-	t.Setenv("API_RATE_URL", "")
-	for key, value := range map[string]string{"rate.mode": config.RateModeAuto, "rate.api_url": config.DefaultRateAPIURL} {
-		if err := data.SetSetting("rate", key, value, "string"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := data.AddWalletAddress("wallet_official_fallback"); err != nil {
-		t.Fatal(err)
-	}
-	rate := "0.125"
-	installMockHTTPClient(t, func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() == config.DefaultRateAPIURL+"/cny.json" {
-			return nil, fmt.Errorf("primary unavailable")
-		}
-		if r.URL.String() != config.DefaultRateFallbackURL+"/cny.json" {
-			t.Fatalf("unexpected rate endpoint: %s", r.URL)
-		}
-		body := fmt.Sprintf(`{"date":%q,"cny":{"usdt":%s}}`, time.Now().UTC().Format(time.DateOnly), rate)
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
-	})
-	// The merchant has already discounted 100 by 10%; the gateway receives 90.
-	created, err := CreateTransaction(newCreateTransactionRequest("order_official_fallback", 90), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.ActualAmount != 11.25 {
-		t.Fatalf("discounted amount converted to %v, want 11.25", created.ActualAmount)
-	}
-	rate = "0.2"
-	if refreshed := config.RefreshRateBase("cny", true); !refreshed.OK {
-		t.Fatalf("new quote unavailable: %+v", refreshed)
-	}
-	order, err := GetOrderInfoByTradeId(created.TradeId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkout := buildCheckoutResponse(order)
-	if checkout.ActualAmount != 11.25 || checkout.ConversionRate != "0.125" || checkout.ReceiveAddress != created.ReceiveAddress {
-		t.Fatalf("later quote changed existing checkout: %+v", checkout)
 	}
 }
 

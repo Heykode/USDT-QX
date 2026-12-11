@@ -1,7 +1,6 @@
 // Upstream only ships compiled navigation. Extend its sidebar and account
 // menus, while routing through the same router and mobile sidebar context.
 export const entries = [
-  { section: 'settings', anchor: '/settings/pay', href: '/settings/verified-rates', key: 'rates', zh: '双源汇率', en: 'Verified rates' },
   { section: 'account', anchor: '/account/password', href: '/account/security', key: 'security', zh: '登录安全', en: 'Login security' },
 ];
 

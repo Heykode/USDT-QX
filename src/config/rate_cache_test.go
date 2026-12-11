@@ -81,7 +81,7 @@ func TestAutoRatePersistsFullBasePayloadAcrossRuntimeReset(t *testing.T) {
 		}, nil
 	})
 
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14635 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14635 {
 		t.Fatalf("first rate = %v, want 0.14635", got)
 	}
 	ResetRateCacheRuntime()
@@ -136,7 +136,7 @@ func TestAutoRateReturnsStaleCacheWhileAsyncRefreshFails(t *testing.T) {
 		}, nil
 	})
 
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("stale fallback = %v, want 0.14", got)
 	}
 	select {
@@ -159,7 +159,7 @@ func TestAutoRateReturnsStaleCacheWhileAsyncRefreshFails(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("fallback after failure = %v, want 0.14", got)
 	}
 	if calls.Load() != 1 {
@@ -192,7 +192,7 @@ func TestForcedRefreshRejectsAmbiguousPayloadAndPreservesCache(t *testing.T) {
 		}, nil
 	})
 
-	result := RefreshRateBase("cny", true)
+	result := refreshRateBaseForCoin("cny", "", true)
 	if result.OK || !strings.Contains(result.Error, "duplicate normalized coin") {
 		t.Fatalf("ambiguous refresh result = %#v", result)
 	}
@@ -234,7 +234,7 @@ func TestAutoRateAsyncRefreshUpdatesStaleCache(t *testing.T) {
 		}, nil
 	})
 
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("stale rate = %v, want immediate 0.14", got)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -250,7 +250,7 @@ func TestAutoRateAsyncRefreshUpdatesStaleCache(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if got := GetRateForCoin("usdt", "cny"); got != 0.15 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.15 {
 		t.Fatalf("refreshed rate = %v, want 0.15", got)
 	}
 }
@@ -285,7 +285,7 @@ func TestAutoRatePartialPayloadPreservesRequiredCoinFallback(t *testing.T) {
 		}, nil
 	})
 
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("initial stale fallback = %v, want 0.14", got)
 	}
 	deadline := time.Now().Add(time.Second)
@@ -307,7 +307,7 @@ func TestAutoRatePartialPayloadPreservesRequiredCoinFallback(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("fallback after partial payload = %v, want 0.14", got)
 	}
 }
@@ -338,7 +338,7 @@ func TestManualPartialRefreshDoesNotRenewMissingCoins(t *testing.T) {
 		}, nil
 	})
 
-	result := RefreshRateBase("cny", true)
+	result := refreshRateBaseForCoin("cny", "", true)
 	if !result.OK || result.Rates["usdt"] != 0.15 || result.Rates["trx"] != 0 {
 		t.Fatalf("partial manual refresh result = %#v", result)
 	}
@@ -391,14 +391,14 @@ func TestSuccessfulFetchIsNotPublishedWhenPersistenceFails(t *testing.T) {
 		}, nil
 	})
 
-	result := RefreshRateBase("cny", true)
+	result := refreshRateBaseForCoin("cny", "", true)
 	if result.OK || !strings.Contains(result.Error, "persist rate cache") {
 		t.Fatalf("persistence failure result = %#v", result)
 	}
 	if result.Rates["usdt"] != 0.14 {
 		t.Fatalf("failed persistence published new result: %#v", result.Rates)
 	}
-	if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 		t.Fatalf("runtime rate after persistence failure = %v, want durable 0.14", got)
 	}
 }
@@ -491,7 +491,7 @@ func TestAutoRateColdStartRequestsAreSingleflighted(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results <- GetRateForCoin("usdt", "cny")
+			results <- getLegacyRateForCoin("usdt", "cny", RateModeAuto)
 		}()
 	}
 	wg.Wait()

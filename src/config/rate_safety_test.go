@@ -84,12 +84,12 @@ func TestRateQuoteDatesAndCacheValidity(t *testing.T) {
 				}
 				return rateResponse(r, tc.body), nil
 			})
-			rate := GetRateForCoin("usdt", "cny")
+			rate := getLegacyRateForCoin("usdt", "cny", RateModeAuto)
 			if (rate == 0.125) != tc.valid || (!tc.valid && rate != 0) {
 				t.Fatalf("rate=%v, valid=%v", rate, tc.valid)
 			}
-			status := GetRateStatus().Bases[0]
-			if status.IsUsable != tc.valid || status.LastRefreshOK != tc.valid {
+			status := func() RateCacheSnapshot { row, _ := loadRateCacheSnapshot("cny"); return row }()
+			if isRateCacheUsable(status, rateNow()) != tc.valid || status.LastRefreshOK != tc.valid {
 				t.Fatalf("status=%+v", status)
 			}
 			if tc.valid && (status.ExpiresAt == nil || !status.ExpiresAt.Equal(tc.expires)) {
@@ -131,7 +131,7 @@ func TestExpiredOrLegacyCacheRequiresRefreshAndNeverUsesFixedFallback(t *testing
 					want = 0.15
 				}
 				for i := 0; i < 2; i++ {
-					if got := GetRateForCoin("usdt", "cny"); got != want {
+					if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != want {
 						t.Fatalf("rate=%v, want %v", got, want)
 					}
 					ResetRateCacheRuntime()
@@ -158,14 +158,14 @@ func TestRefetchingSameQuoteDateDoesNotExtendExpiry(t *testing.T) {
 	installMockHTTPClient(t, func(r *http.Request) (*http.Response, error) {
 		return rateResponse(r, `{"date":"2026-11-05","cny":{"usdt":0.125}}`), nil
 	})
-	first := RefreshRateBase("cny", true)
-	second := RefreshRateBase("cny", true)
+	first := refreshRateBaseForCoin("cny", "", true)
+	second := refreshRateBaseForCoin("cny", "", true)
 	if !first.OK || !second.OK || first.ExpiresAt == nil || !first.ExpiresAt.Equal(*second.ExpiresAt) || !second.ExpiresAt.Equal(now.Add(time.Minute)) {
 		t.Fatalf("same-date quotes extended expiry: %+v / %+v", first, second)
 	}
 	// The payload is now exactly 48h old, even though it was fetched a minute ago.
 	rateNow = func() time.Time { return now.Add(time.Minute) }
-	if got := GetRateForCoin("usdt", "cny"); got != 0 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0 {
 		t.Fatalf("expired quote=%v", got)
 	}
 }
@@ -208,7 +208,7 @@ func TestSwitchingSourceDoesNotUsePreviousQuoteOrRetryDelay(t *testing.T) {
 				}
 				return rateResponse(r, `{"cny":{"usdt":0.15}}`), nil
 			})
-			if got := GetRateForCoin("usdt", "cny"); got != 0.14 {
+			if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.14 {
 				t.Fatalf("normalized old source=%v", got)
 			}
 			setSource("https://new.test")
@@ -217,7 +217,7 @@ func TestSwitchingSourceDoesNotUsePreviousQuoteOrRetryDelay(t *testing.T) {
 				want = 0.15
 			}
 			for i := 0; i < 2; i++ {
-				if got := GetRateForCoin("usdt", "cny"); got != want {
+				if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != want {
 					t.Fatalf("new source quote=%v, want %v", got, want)
 				}
 				ResetRateCacheRuntime()
@@ -245,17 +245,17 @@ func TestInFlightOldSourceCannotOverwriteNewSource(t *testing.T) {
 		}
 		return rateResponse(r, `{"cny":{"usdt":0.15}}`), nil
 	})
-	go func() { done <- RefreshRateBase("cny", true) }()
+	go func() { done <- refreshRateBaseForCoin("cny", "", true) }()
 	<-started
 	setSource("https://new.test")
-	result := RefreshRateBase("cny", true)
+	result := refreshRateBaseForCoin("cny", "", true)
 	close(release)
 	old := <-done
 	if !result.OK || old.OK || !strings.Contains(old.Error, "source changed") {
 		t.Fatalf("new=%+v old=%+v", result, old)
 	}
 	ResetRateCacheRuntime()
-	if got := GetRateForCoin("usdt", "cny"); got != 0.15 {
+	if got := getLegacyRateForCoin("usdt", "cny", RateModeAuto); got != 0.15 {
 		t.Fatalf("new source overwritten: %v", got)
 	}
 }

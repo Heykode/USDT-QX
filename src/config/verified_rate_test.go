@@ -43,7 +43,7 @@ func setupVerified(t *testing.T) *verifiedFixture {
 		if key == "rate.mode" {
 			return "auto"
 		}
-		if key == VerifiedRateSettingKey {
+		if key == VerifiedRateSettingKey || key == LegacyVerifiedRateSettingKey {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			raw, _ := json.Marshal(f.cfg)

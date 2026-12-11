@@ -1,6 +1,6 @@
 // Old bookmarks still work, but all settings now live in the authenticated SPA.
 const paths = {
-  '/qx-rate-guard.html': '/settings/verified-rates',
+  '/qx-rate-guard.html': '/settings/pay',
   '/qx-security.html': '/account/security',
 };
 const target = paths[location.pathname];

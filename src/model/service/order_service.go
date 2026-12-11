@@ -773,17 +773,19 @@ func buildCheckoutResponse(order *mdb.Orders) *response.CheckoutCounterResponse 
 	if isEPayOrder(order) {
 		paymentType = mdb.PaymentTypeEpay
 	}
-	// Expose only the saved conversion factor, never the private audit or a
-	// current rate. Old orders without a valid snapshot omit this optional field.
+	// Only payer-facing data from this order, never a private audit or live quote.
 	var quote struct {
-		Coin         string          `json:"coin"`
-		Base         string          `json:"base"`
-		Rate         decimal.Decimal `json:"rate"`
-		Verification struct {
+		Mode          string          `json:"mode"`
+		SourceProfile string          `json:"source_profile"`
+		Coin          string          `json:"coin"`
+		Base          string          `json:"base"`
+		Rate          decimal.Decimal `json:"rate"`
+		Verification  struct {
 			Base string `json:"base"`
 		} `json:"verification"`
 	}
 	conversionRate := ""
+	profile := ""
 	if json.Unmarshal([]byte(order.RateQuote), &quote) == nil {
 		base := quote.Base
 		if base == "" {
@@ -792,24 +794,28 @@ func buildCheckoutResponse(order *mdb.Orders) *response.CheckoutCounterResponse 
 		if strings.EqualFold(quote.Coin, order.Token) && strings.EqualFold(base, order.Currency) &&
 			quote.Rate.IsPositive() && quote.Rate.Exponent() >= -24 && quote.Rate.Exponent() <= 12 {
 			conversionRate = quote.Rate.String()
+			if quote.Mode == "auto_verified" && quote.SourceProfile == "free" {
+				profile = "free"
+			}
 		}
 	}
 	return &response.CheckoutCounterResponse{
-		ConversionRate: conversionRate,
-		TradeId:        order.TradeId,
-		Amount:         order.Amount,
-		ActualAmount:   order.ActualAmount,
-		Token:          order.Token,
-		Currency:       order.Currency,
-		ReceiveAddress: order.ReceiveAddress,
-		Network:        order.Network,
-		Status:         order.Status,
-		PaymentType:    strings.ToLower(paymentType),
-		ExpirationTime: order.CreatedAt.AddMinutes(config.GetOrderExpirationTime()).TimestampMilli(),
-		RedirectUrl:    buildPublicRedirectURL(order),
-		CreatedAt:      order.CreatedAt.TimestampMilli(),
-		ServerTime:     carbon.Now().TimestampMilli(),
-		IsSelected:     order.IsSelected,
+		RateSourceProfile: profile,
+		ConversionRate:    conversionRate,
+		TradeId:           order.TradeId,
+		Amount:            order.Amount,
+		ActualAmount:      order.ActualAmount,
+		Token:             order.Token,
+		Currency:          order.Currency,
+		ReceiveAddress:    order.ReceiveAddress,
+		Network:           order.Network,
+		Status:            order.Status,
+		PaymentType:       strings.ToLower(paymentType),
+		ExpirationTime:    order.CreatedAt.AddMinutes(config.GetOrderExpirationTime()).TimestampMilli(),
+		RedirectUrl:       buildPublicRedirectURL(order),
+		CreatedAt:         order.CreatedAt.TimestampMilli(),
+		ServerTime:        carbon.Now().TimestampMilli(),
+		IsSelected:        order.IsSelected,
 	}
 }
 

@@ -295,6 +295,7 @@ func TestGetRateForCoinUsesDefaultForcedRateList(t *testing.T) {
 
 func TestFixedModeForcedRateOverridesUSDTPeg(t *testing.T) {
 	installSettingsGetter(t, map[string]string{
+		"epay.default_currency": "usd",
 		"rate.mode":             RateModeFixed,
 		"rate.forced_rate_list": `{"usd":{"usdt":0.99}}`,
 	})
@@ -318,69 +319,11 @@ func TestFixedModeDoesNotFallBackToRateAPI(t *testing.T) {
 	}
 }
 
-func TestGetUsdtRateUsesAPIWhenAdminOverrideIsNotPositive(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	t.Setenv("API_RATE_URL", "")
-
-	installMockHTTPClient(t, func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/cny.json" {
-			t.Fatalf("rate api path = %s, want /cny.json", r.URL.Path)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"cny":{"usdt":0.14635}}`)),
-			Request:    r,
-		}, nil
-	})
-
-	installSettingsGetter(t, map[string]string{
-		"rate.forced_rate_list": `{"cny":{"usdt":0}}`,
-		"rate.api_url":          "https://rate.example.test",
-		"rate.mode":             RateModeAuto,
-	})
-
-	got := GetUsdtRate()
-	want := 1 / 0.14635
-	if math.Abs(got-want) > 1e-9 {
-		t.Fatalf("GetUsdtRate() = %v, want %v", got, want)
-	}
-
-	rate := GetRateForCoin("usdt", "cny")
-	if math.Abs(rate-0.14635) > 1e-9 {
-		t.Fatalf("GetRateForCoin(usdt, cny) = %v, want 0.14635", rate)
-	}
-}
-
-func TestGetRateForCoinUsesAPIWhenForcedPairMissing(t *testing.T) {
-	viper.Reset()
-	t.Cleanup(viper.Reset)
-	t.Setenv("API_RATE_URL", "")
-
-	installMockHTTPClient(t, func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/cny.json" {
-			t.Fatalf("rate api path = %s, want /cny.json", r.URL.Path)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"cny":{"usdt":0.14635}}`)),
-			Request:    r,
-		}, nil
-	})
-
-	installSettingsGetter(t, map[string]string{
-		"rate.forced_rate_list": `{"usd":{"trx":123.45}}`,
-		"rate.api_url":          "https://rate.example.test",
-		"rate.mode":             RateModeAuto,
-	})
-
-	rate := GetRateForCoin("usdt", "cny")
-	if math.Abs(rate-0.14635) > 1e-9 {
-		t.Fatalf("GetRateForCoin(usdt, cny) = %v, want 0.14635", rate)
+func TestSingleSourceCannotPriceUSDTAfterUpgrade(t *testing.T) {
+	installSettingsGetter(t, map[string]string{"rate.mode": "auto", "rate.api_url": "https://old.example.test", "rate.forced_rate_list": `{"cny":{"usdt":0.1}}`})
+	installMockHTTPClient(t, func(*http.Request) (*http.Response, error) { t.Fatal("called obsolete single source"); return nil, nil })
+	if GetUsdtRate() != 0 {
+		t.Fatal("unreviewed auto policy issued a price")
 	}
 }
 
@@ -414,7 +357,7 @@ func TestGetRateForCoinUsesToncoinAPIFallbackForTon(t *testing.T) {
 	}
 }
 
-func TestGetUsdtRateReturnsZeroWhenAPIUnavailableWithoutAdminOverride(t *testing.T) {
+func TestOtherTokenReturnsZeroWhenAPIUnavailableWithoutAdminOverride(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	t.Setenv("API_RATE_URL", "")
@@ -435,15 +378,12 @@ func TestGetUsdtRateReturnsZeroWhenAPIUnavailableWithoutAdminOverride(t *testing
 		"rate.mode":             RateModeAuto,
 	})
 
-	if got := GetUsdtRate(); got != 0 {
-		t.Fatalf("GetUsdtRate() = %v, want 0", got)
-	}
-	if got := GetRateForCoin("usdt", "cny"); got != 0 {
+	if got := GetRateForCoin("usdc", "cny"); got != 0 {
 		t.Fatalf("GetRateForCoin(usdt, cny) = %v, want 0", got)
 	}
 }
 
-func TestGetRateForCoinCallsRateAPIOnceForUsdtCnyFailure(t *testing.T) {
+func TestGetRateForCoinCallsRateAPIOnceForUsdcCnyFailure(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	t.Setenv("API_RATE_URL", "")
@@ -466,7 +406,7 @@ func TestGetRateForCoinCallsRateAPIOnceForUsdtCnyFailure(t *testing.T) {
 		"rate.mode":             RateModeAuto,
 	})
 
-	if got := GetRateForCoin("usdt", "cny"); got != 0 {
+	if got := GetRateForCoin("usdc", "cny"); got != 0 {
 		t.Fatalf("GetRateForCoin(usdt, cny) = %v, want 0", got)
 	}
 	if callCount != 1 {

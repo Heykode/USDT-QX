@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -20,9 +19,7 @@ import (
 	"github.com/GMWalletApp/epusdt/model/mdb"
 	"github.com/GMWalletApp/epusdt/model/service"
 	"github.com/GMWalletApp/epusdt/util/constant"
-	"github.com/GMWalletApp/epusdt/util/http_client"
 	appLog "github.com/GMWalletApp/epusdt/util/log"
-	"github.com/go-resty/resty/v2"
 	"github.com/labstack/echo/v4"
 )
 
@@ -1608,132 +1605,24 @@ func TestAdminSettings_RateModeAndTTLValidation(t *testing.T) {
 	}
 }
 
-func TestAdminSettings_RateRefreshAndStatusPreserveLastSuccess(t *testing.T) {
+func TestAdminSettings_RefreshAndStatusFollowSingleUSDTPolicy(t *testing.T) {
 	e, token := setupAdminTestEnv(t)
-	if err := data.SetSetting(mdb.SettingGroupRate, mdb.SettingKeyRateMode, config.RateModeAuto, mdb.SettingTypeString); err != nil {
-		t.Fatalf("set rate mode: %v", err)
+	if err := data.SetSetting("rate", "rate.forced_rate_list", `{"cny":{"usdt":0.125}}`, "json"); err != nil {
+		t.Fatal(err)
 	}
-	if err := data.SetSetting(mdb.SettingGroupRate, mdb.SettingKeyRateApiUrl, "https://rate.example.test", mdb.SettingTypeString); err != nil {
-		t.Fatalf("set rate API URL: %v", err)
+	if err := data.EnsureUSDTPricing(); err != nil {
+		t.Fatal(err)
 	}
-
-	originalFactory := http_client.ClientFactory
-	t.Cleanup(func() { http_client.ClientFactory = originalFactory })
-	failing := false
-	http_client.ClientFactory = func() *resty.Client {
-		return resty.NewWithClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			status := http.StatusOK
-			body := `{"cny":{"usdt":0.14635,"usdc":0.1463}}`
-			if failing {
-				status = http.StatusBadGateway
-				body = ""
-			}
-			return &http.Response{
-				StatusCode: status,
-				Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    r,
-			}, nil
-		})})
+	if err := data.SetSetting("rate", "rate.mode", "auto", "string"); err != nil {
+		t.Fatal(err)
 	}
-
-	rec := doPostAdmin(e, "/admin/api/v1/settings/rate/refresh", map[string]interface{}{
-		"bases": []string{" CNY ", "cny"},
-	}, token)
-	resp := assertOK(t, rec)
-	results := resp["data"].([]interface{})
-	if len(results) != 1 || results[0].(map[string]interface{})["ok"] != true {
-		t.Fatalf("refresh results = %v", results)
+	results := assertOK(t, doPostAdmin(e, "/admin/api/v1/settings/rate/refresh", map[string]any{"bases": []string{"cny", "usd"}}, token))["data"].([]interface{})
+	if results[0].(map[string]any)["ok"] != true || results[1].(map[string]any)["ok"] != false {
+		t.Fatalf("wrong pair statuses: %v", results)
 	}
-
-	rec = doGetAdmin(e, "/admin/api/v1/settings/rate/status", token)
-	resp = assertOK(t, rec)
-	status := resp["data"].(map[string]interface{})
-	if status["mode"] != config.RateModeAuto || int(status["cache_ttl_seconds"].(float64)) != config.DefaultRateCacheTTL {
-		t.Fatalf("rate status config = %v", status)
-	}
-	bases := status["bases"].([]interface{})
-	if len(bases) != 1 || bases[0].(map[string]interface{})["last_refresh_ok"] != true {
-		t.Fatalf("rate status bases = %v", bases)
-	}
-	baseStatus := bases[0].(map[string]interface{})
-	if baseStatus["is_usable"] != true || baseStatus["expires_at"] == nil || baseStatus["source_url"] != "https://rate.example.test" {
-		t.Fatalf("rate status missing validity/source metadata: %v", baseStatus)
-	}
-
-	failing = true
-	rec = doPostAdmin(e, "/admin/api/v1/settings/rate/refresh", map[string]interface{}{
-		"bases": []string{"cny"},
-	}, token)
-	resp = assertOK(t, rec)
-	results = resp["data"].([]interface{})
-	if results[0].(map[string]interface{})["ok"] != false {
-		t.Fatalf("failed refresh result = %v", results[0])
-	}
-
-	rec = doGetAdmin(e, "/admin/api/v1/settings/rate/status", token)
-	resp = assertOK(t, rec)
-	bases = resp["data"].(map[string]interface{})["bases"].([]interface{})
-	base := bases[0].(map[string]interface{})
-	rates := base["rates"].(map[string]interface{})
-	if rates["usdt"].(float64) != 0.14635 || base["last_refresh_ok"] != false || base["last_error"] == "" {
-		t.Fatalf("failed refresh did not preserve cache/status: %v", base)
-	}
-}
-
-func TestAdminSettings_DefaultRateRefreshReturnsPerBaseResults(t *testing.T) {
-	e, token := setupAdminTestEnv(t)
-	if err := data.SetSetting(mdb.SettingGroupRate, mdb.SettingKeyRateApiUrl, "https://rate.example.test", mdb.SettingTypeString); err != nil {
-		t.Fatalf("set rate API URL: %v", err)
-	}
-	if err := data.SetSetting(mdb.SettingGroupRate, mdb.SettingKeyRateForcedRateList, `{"cny":{"usdt":0.14},"usd":{"usdt":1}}`, mdb.SettingTypeJSON); err != nil {
-		t.Fatalf("set known rate bases: %v", err)
-	}
-
-	originalFactory := http_client.ClientFactory
-	t.Cleanup(func() { http_client.ClientFactory = originalFactory })
-	http_client.ClientFactory = func() *resty.Client {
-		return resty.NewWithClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			status := http.StatusOK
-			body := `{"cny":{"usdt":0.15}}`
-			if r.URL.Path == "/usd.json" {
-				status = http.StatusBadGateway
-				body = ""
-			}
-			return &http.Response{
-				StatusCode: status,
-				Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    r,
-			}, nil
-		})})
-	}
-
-	rec := doPostAdmin(e, "/admin/api/v1/settings/rate/refresh", map[string]interface{}{}, token)
-	resp := assertOK(t, rec)
-	results := resp["data"].([]interface{})
-	if len(results) != 2 {
-		t.Fatalf("default refresh results = %v", results)
-	}
-	byBase := make(map[string]map[string]interface{}, len(results))
-	for _, raw := range results {
-		result := raw.(map[string]interface{})
-		byBase[result["base"].(string)] = result
-	}
-	if byBase["cny"]["ok"] != true || byBase["usd"]["ok"] != false {
-		t.Fatalf("per-base refresh results = %v", byBase)
-	}
-	var cny, usd mdb.RateCache
-	if err := dao.Mdb.Where("base = ?", "cny").Take(&cny).Error; err != nil {
-		t.Fatalf("load CNY cache: %v", err)
-	}
-	if err := dao.Mdb.Where("base = ?", "usd").Take(&usd).Error; err != nil {
-		t.Fatalf("load USD refresh status: %v", err)
-	}
-	if !cny.LastRefreshOK || usd.LastRefreshOK || usd.LastError == "" {
-		t.Fatalf("persisted per-base states: cny=%#v usd=%#v", cny, usd)
+	status := assertOK(t, doGetAdmin(e, "/admin/api/v1/settings/rate/status", token))["data"].(map[string]any)
+	if status["mode"] != "fixed" || status["bases"].([]any)[0].(map[string]any)["rates"].(map[string]any)["usdt"] != 0.125 {
+		t.Fatalf("wrong status: %v", status)
 	}
 }
 

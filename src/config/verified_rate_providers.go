@@ -13,15 +13,21 @@ import (
 	"github.com/GMWalletApp/epusdt/util/http_client"
 )
 
-func fetchVerifiedQuotes(c VerifiedRateConfig) (ProviderQuote, ProviderQuote, *quoteFailure) {
+func fetchVerifiedQuotes(c VerifiedRateConfig, previous VerifiedRateState) (ProviderQuote, ProviderQuote, *quoteFailure) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	var p, q ProviderQuote
 	var pe, qe *quoteFailure
 	var wg sync.WaitGroup
+	primary := func() (ProviderQuote, *quoteFailure) { return fetchCMCQuote(ctx, c) }
+	check := func() (ProviderQuote, *quoteFailure) { return fetchCoinGeckoQuote(ctx, c) }
+	if c.SourceProfile == freeRateProfile {
+		primary = func() (ProviderQuote, *quoteFailure) { return fetchDailyUSDT(ctx, c, previous.Primary) }
+		check = func() (ProviderQuote, *quoteFailure) { return fetchFreeMarket(ctx, c, previous.Check.FX) }
+	}
 	wg.Add(2)
-	go func() { defer wg.Done(); p, pe = fetchCMCQuote(ctx, c) }()
-	go func() { defer wg.Done(); q, qe = fetchCoinGeckoQuote(ctx, c) }()
+	go func() { defer wg.Done(); p, pe = primary() }()
+	go func() { defer wg.Done(); q, qe = check() }()
 	wg.Wait()
 	if pe == nil {
 		pe = validateProviderQuote(p, c, rateNow())
@@ -47,7 +53,13 @@ func providerJSON(ctx context.Context, endpoint, header, key string, query map[s
 	client := http_client.GetHttpClient()
 	client.SetDebug(false).SetRetryCount(0)
 	client.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.R().SetContext(ctx).SetHeader(header, key).SetQueryParams(query).SetDoNotParseResponse(true).Get(endpoint)
+	req := client.R().SetContext(ctx).SetQueryParams(query).SetDoNotParseResponse(true)
+	if header != "" {
+		req.SetHeader(header, key)
+	} else {
+		req.SetHeader("User-Agent", "USDT-QX/2.0 (+https://github.com/Heykode/USDT-QX)")
+	}
+	resp, err := req.Get(endpoint)
 	if err != nil {
 		return &quoteFailure{"unavailable", "provider request failed"}
 	}

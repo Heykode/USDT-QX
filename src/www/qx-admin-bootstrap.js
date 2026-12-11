@@ -2,16 +2,19 @@
 // upstream imports here/in qx-admin-pages.js; see docs/admin-navigation.md.
 import { n as router } from './assets/router-aZWjwYfd.js';
 import { n as createRoute, t as createRootRouteWithContext } from './assets/route-CC6ptPdG.js';
-import { AuthenticatedLayout, SettingsLayout, AccountLayout, RatePage, SecurityPage } from './qx-admin-pages.js';
+import { AuthenticatedLayout, AccountLayout, RateRedirect, RatePage, SecurityPage } from './qx-admin-pages.js';
 
 const authenticated = router.routesById['/_authenticated'];
 const settings = router.routesById['/_authenticated/settings'];
 const account = router.routesById['/_authenticated/account'];
+const trade = router.routesById['/cashier/$trade_id/'];
+const tradeComponent = trade.options.component;
+trade.update({ component: (await import('./qx-cashier-rates.js')).withRateCredit(trade, tradeComponent) });
 authenticated.update({ component: AuthenticatedLayout });
-settings.update({ component: SettingsLayout });
+router.routesById['/_authenticated/settings/pay'].update({ component: RatePage });
 account.update({ component: AccountLayout });
 settings.addChildren([...settings.children, createRoute({
-  getParentRoute: () => settings, path: 'verified-rates', component: RatePage,
+  getParentRoute: () => settings, path: 'verified-rates', component: RateRedirect,
 })]);
 account.addChildren([...account.children, createRoute({
   getParentRoute: () => account, path: 'security', component: SecurityPage,

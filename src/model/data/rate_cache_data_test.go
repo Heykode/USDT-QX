@@ -63,13 +63,52 @@ func TestRateCacheMigrationAndValidityRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 		config.ResetRateCacheRuntime()
-		status := config.GetRateStatus()
-		if len(status.Bases) != 1 {
-			t.Fatalf("status=%+v", status)
+		row, err := LoadRateCacheSnapshot("cny")
+		if err != nil {
+			t.Fatal(err)
 		}
-		row := status.Bases[0]
-		if !row.IsUsable || row.QuoteDate != legacy.QuoteDate || row.ExpiresAt == nil || !row.ExpiresAt.Equal(expires) || row.Rates["usdt"] != legacy.Rates["usdt"] {
+		if !row.LastRefreshOK || row.QuoteDate != legacy.QuoteDate || row.ExpiresAt == nil || !row.ExpiresAt.Equal(expires) || row.Rates["usdt"] != legacy.Rates["usdt"] {
 			t.Fatalf("metadata lost on persistence/upsert/reload: %+v", row)
 		}
+	}
+}
+
+func TestUSDTUpgradeCopiesFixedPriceOnceAndProtectsBothPolicies(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+	for k, v := range map[string]string{"rate.forced_rate_list": `{"cny":{"usdt":0.125,"usdc":0.14}}`, config.LegacyVerifiedRateSettingKey: `{"enabled":false,"currency":"usd","cmc_api_key":"test-old-key"}`} {
+		if err := SetSetting("rate", k, v, "string"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnsureUSDTPricing(); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.GetVerifiedRateConfig()
+	if err != nil || c.Currency != "cny" || c.Enabled || c.FallbackPrice != 8 || c.CMCAPIKey != "test-old-key" {
+		t.Fatal("did not preserve active fixed rate / stored credentials")
+	}
+	if config.GetRateForCoin("usdc", "cny") != 0.14 {
+		t.Fatal("other token altered")
+	}
+	for _, key := range []string{config.LegacyVerifiedRateSettingKey, config.VerifiedRateSettingKey} {
+		if !IsProtectedSettingKey(key) {
+			t.Fatal("unprotected pricing key")
+		}
+	}
+	if err := SetSetting("rate", "rate.forced_rate_list", `{"cny":{"usdt":0.25}}`, "json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetSetting("rate", "rate.mode", "auto", "string"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureUSDTPricing(); err != nil {
+		t.Fatal(err)
+	}
+	if config.GetRateForCoin("usdt", "cny") != 0.125 || config.GetRateMode() != "fixed" {
+		t.Fatal("restart or old editor repriced an order")
+	}
+	if GetSettingString(config.LegacyVerifiedRateSettingKey, "") == "" {
+		t.Fatal("legacy policy removed")
 	}
 }

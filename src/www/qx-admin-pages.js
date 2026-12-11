@@ -7,7 +7,7 @@ import { n as Header, t as Main } from './assets/main-DpDyQAvX.js';
 import { t as PageHeader } from './assets/page-header-IBw7XS2q.js';
 import { t as SidebarNav } from './assets/sidebar-nav-Cwns29Yf.js';
 import { t as Separator } from './assets/separator-CuUwHLH5.js';
-import { gi as settingsDescription, lp as accountDescription } from './assets/messages-Cl9iE86Z.js';
+import { lp as accountDescription } from './assets/messages-Cl9iE86Z.js';
 import { r as setSessionToken } from './assets/auth-store-uaDKRR4l.js';
 import { installNavigation, entries } from './qx-rate-link.js';
 
@@ -38,7 +38,7 @@ function SectionLayout({ section }) {
   return h(Fragment, null,
     h(Header),
     h(Main, { fixed: true },
-      h(PageHeader, { title: group.title, description: section === 'settings' ? settingsDescription() : accountDescription() }),
+      h(PageHeader, { title: group.title, description: accountDescription() }),
       h(Separator, { className: 'my-4 lg:my-6' }),
       h('div', { className: 'flex flex-1 flex-col space-y-2 overflow-hidden lg:flex-row lg:space-x-12 lg:space-y-0' },
         h('aside', { className: 'top-0 lg:sticky lg:w-1/5' }, h(SidebarNav, { items })),
@@ -48,7 +48,7 @@ function SectionLayout({ section }) {
   );
 }
 
-export function SettingsLayout() { return h(SectionLayout, { section: 'settings' }); }
+export function RateRedirect() { useEffect(() => { router.navigate({ to: '/settings/pay', replace: true }); }, []); return null; }
 export function AccountLayout() { return h(SectionLayout, { section: 'account' }); }
 
 async function resource(path, signal) {

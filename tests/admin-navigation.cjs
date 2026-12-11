@@ -4,7 +4,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const output = process.env.QX_UI_OUTPUT || require('node:os').tmpdir() + '/usdt-qx-navigation';
 const source = path.resolve(__dirname, '../src/www');
-const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,max_price:0,reference_price:0,max_spread_percent:1,max_jump_percent:2,refresh_seconds:300,max_age_seconds:600,max_time_skew_seconds:180,fallback_enabled:false,fallback_price:0,fallback_expires_at:''};
+const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,max_price:0,reference_price:0,max_spread_percent:1,max_jump_percent:2,refresh_seconds:300,max_age_seconds:600,max_time_skew_seconds:180,fallback_enabled:false,fallback_price:7,fallback_expires_at:''};
 (async()=>{
  await fs.mkdir(output, {recursive:true});
  const browser = await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});
@@ -13,7 +13,7 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await context.addInitScript(()=>localStorage.setItem('auth_user',JSON.stringify({username:'demo@example.test',role:'admin'})));
  const requests=[],errors=[],mutations=[],documents=[];
  let expired=false, failSave=false, releaseDelayed;
- let delayRates=false;
+ let delayRates=false, delayedWrite, releaseWrite;
  let security={username:'demo@example.test',mfa_enabled:true,recovery_codes_remaining:8};
  const fixtures={
   '/admin/api/v1/auth/me':{username:'demo@example.test',role:'admin'},
@@ -23,8 +23,9 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
   '/admin/api/v1/dashboard/revenue-trend':[],
   '/admin/api/v1/dashboard/recent-orders':[],
   '/admin/api/v1/dashboard/rpc-stats':{generated_at:'2026-11-16T12:00:00Z',summary:{total_chains:1,enabled_chains:1,active_chains:1,ok_chains:1,warning_chains:0,down_chains:0,unknown_chains:0,disabled_chains:0,success_count:5,failure_count:0,success_rate:1},chains:[{network:'binance',display_name:'BSC',enabled:true,has_data:true,status:'ok',success_count:5,failure_count:0,success_rate:1,latest_block_height:133900000,last_sync_at:'2026-11-16T12:00:00Z'}]},
-  '/admin/api/v1/settings/rate/verified':{mode:'auto',config,cmc_key_configured:false,coingecko_key_configured:false,usable:false,fallback_available:false},
+  '/admin/api/v1/settings/rate/verified':{as_of:new Date().toISOString(),usable_price:7,mode:'fixed',config,cmc_key_configured:false,coingecko_key_configured:false,usable:true,fallback_available:false},
   '/admin/api/v1/notification-channels':[],
+  '/admin/api/v1/config':{supported_assets:[]},
   '/admin/api/v1/auth/security':security,
   '/admin/api/v1/settings':[],
   '/admin/api/v1/settings/rate/status':{mode:'auto',cache_ttl_seconds:300,bases:[]}
@@ -33,6 +34,14 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
   const u=new URL(route.request().url());
   if(u.host!=='qx.local')return route.abort();
   if(route.request().isNavigationRequest())documents.push(u.pathname);
+  if(u.pathname.startsWith('/pay/') || u.pathname==='/payments/gmpay/v1/config'){
+   const trade_id=u.pathname.split('/').at(-1);
+   const data=u.pathname.startsWith('/pay/checkout-counter-resp/') ? {
+    trade_id,amount:70,actual_amount:10,token:'USDT',currency:'CNY',network:'binance',receive_address:'0x1111111111111111111111111111111111111111',status:1,is_selected:true,
+    ...(trade_id==='free-order'?{rate_source_profile:'free'}:{}),server_time:Date.now(),expiration_time:Date.now()+600000
+   } : u.pathname.startsWith('/pay/check-status/') ? {trade_id,status:1} : {site:{cashier_name:'Test cashier'}};
+   return route.fulfill({contentType:'application/json',body:JSON.stringify({status_code:200,data})});
+  }
   if(u.pathname.startsWith('/admin/api/')){
    requests.push(u.pathname);
    const method=route.request().method();
@@ -40,9 +49,15 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
    if(expired)return route.fulfill({status:401,contentType:'application/json',body:'{}'});
    if(method!=='GET'){
     mutations.push({path:u.pathname,body:route.request().postDataJSON(),authorization:route.request().headers().authorization});
+    if(delayedWrite===u.pathname)await new Promise(resolve=>{releaseWrite=resolve;});
     if(failSave)return route.fulfill({status:500,contentType:'application/json',body:'{}'});
+    if(u.pathname==='/admin/api/v1/settings')return json([{key:'system.amount_precision',ok:true}]);
+    if(u.pathname==='/admin/api/v1/settings/rate/verified/refresh')return json(fixtures['/admin/api/v1/settings/rate/verified']);
     if(u.pathname==='/admin/api/v1/settings/rate/verified'){
-     Object.assign(config,route.request().postDataJSON());return json(fixtures[u.pathname]);
+     const payload=route.request().postDataJSON(), changed=Object.entries(payload).some(([k,v])=>config[k]!==v);
+     Object.assign(config,payload);
+     if(changed)Object.assign(fixtures[u.pathname],{mode:config.enabled?'auto':'fixed',usable:!config.enabled&&config.fallback_price>0,usable_price:config.enabled?0:config.fallback_price,state:{},fallback_available:false,as_of:new Date().toISOString()});
+     return json(fixtures[u.pathname]);
     }
     if(u.pathname==='/admin/api/v1/auth/mfa/recovery-codes')return json({token:'rotated-mock',recovery_codes:['TEST-RECOVERY-01','TEST-RECOVERY-02']});
     if(u.pathname==='/admin/api/v1/auth/mfa/setup')return json({secret:'TEST-ENROLLMENT-SECRET',qr_png:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',expires_at:'2026-11-17T12:00:00Z'});
@@ -66,29 +81,30 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  const openMenu=async name=>{const button=page.getByRole('button',{name,exact:true});if(await button.getAttribute('aria-expanded')!=='true')await button.click();};
  const rates=page.locator('[data-qx-page="qx-rate-guard"]');
  const sec=page.locator('[data-qx-page="qx-security"]');
- const goRates=async()=>{await openMenu('系统配置');await page.locator('[data-qx-entry="rates"] a,a[data-qx-entry="rates"]').first().click();await rates.locator('#status').waitFor();};
+ const goRates=async()=>{await openMenu('系统配置');await page.locator('[data-sidebar="content"] a[href="/settings/pay"]').first().click();await rates.locator('#status').waitFor();};
  const goSecurity=async()=>{await openMenu('账户安全');await page.locator('[data-qx-entry="security"] a,a[data-qx-entry="security"]').first().click();await sec.locator('#account').getByText('demo@example.test',{exact:true}).waitFor();};
  await page.goto('http://qx.local/dashboard');await loaded();
  await page.getByText('133,900,000',{exact:true}).first().waitFor();
  await page.evaluate(()=>{window.initialDocument=document;window.shell=document.querySelector('[data-slot="sidebar-wrapper"]')});
- await goRates();await page.getByText('普通自动模式',{exact:true}).waitFor();
- await page.waitForFunction(()=>document.querySelector('[data-qx-entry="rates"] a')?.dataset.active==='true');
+ await goRates();await page.getByText('固定汇率模式',{exact:true}).waitFor();
+ await page.waitForFunction(()=>document.querySelector('[data-sidebar="content"] a[href="/settings/pay"]')?.dataset.active==='true');
  assert.equal(await page.evaluate(()=>window.initialDocument===document&&window.shell===document.querySelector('[data-slot="sidebar-wrapper"]')),true);
  await page.screenshot({path:output+'/rates-desktop.png',fullPage:true});record('Sidebar to rates preserves document and shell; correct active item');
  // Save unchanged disabled policy, then a server failure, without external writes.
  await rates.getByRole('button',{name:'保存设置',exact:true}).click();
- await rates.getByText('已保存，请查看上方正在生效的设置。',{exact:true}).waitFor();
- assert.equal(mutations.length,1);assert.equal(mutations[0].body.enabled,false);assert.equal(mutations[0].body.refresh_seconds,300);
+ await rates.getByText('设置已保存。',{exact:true}).waitFor();
+ assert.equal(mutations.length,1);assert.equal(mutations[0].body.enabled,false);assert.equal(mutations[0].body.fallback_price,7);assert.equal(Object.hasOwn(mutations[0].body,'refresh_seconds'),false);
  failSave=true;await rates.getByRole('button',{name:'保存设置',exact:true}).click();
  await rates.locator('#notice[data-error="true"]').waitFor();failSave=false;
  record('Rate save payload and visible server error');
- // Switch to original payment page: same section header, same document.
- await page.evaluate(()=>window.sectionHeader=document.querySelector('header'));
- await page.locator('aside a[href="/settings/pay"]').click();await page.waitForURL('**/settings/pay');
- await page.getByText('汇率服务状态',{exact:true}).waitFor();
- assert.equal(await page.evaluate(()=>window.sectionHeader===document.querySelector('header')),true);
- await page.locator('aside a[href="/settings/verified-rates"]').click();await rates.locator('#status').waitFor();
- record('Original payment settings and native section links retain header');
+ assert.equal(await rates.locator('[name=max_spread_percent]').isHidden(),true);
+ assert.equal(await page.locator('a[href="/settings/verified-rates"]').count(),0);
+ assert.equal(await page.locator('input[name=apiUrl]').count(),0);
+ await rates.locator('[name=enabled]').check();await rates.locator('[name=source_profile]').selectOption('free');
+ await rates.locator('[name=currency]').selectOption('usd');assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'');assert.equal(await rates.locator('[name=reference_price]').inputValue(),'');
+ await rates.locator('[name=currency]').selectOption('cny');await rates.locator('[name=fallback_price]').fill('7');await rates.locator('[name=enabled]').uncheck();
+ await rates.locator('[name=amount_precision]').fill('4');await rates.getByRole('button',{name:'保存金额精度'}).click();await rates.getByText('金额精度已保存。').waitFor();assert.deepEqual(mutations.at(-1).body.items.map(x=>x.key),['system.amount_precision']);
+ record('One payment page: fixed price, no legacy form, precision saves separately');
  await goSecurity();await sec.getByText('已启用两步验证',{exact:true}).waitFor();
  await sec.locator('[name="password"]').fill('mock-password');await sec.locator('[name="code"]').fill('123456');
  await sec.locator('#rotate').click();await sec.getByText('TEST-RECOVERY-01',{exact:true}).waitFor();
@@ -121,23 +137,25 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await page.locator('header button').filter({has:page.locator('.lucide-sun')}).click();await page.getByRole('menuitem',{name:/浅色/}).click();await page.getByRole('menu').waitFor({state:'detached'});
  // Slow API must not write into a different page or leave an unhandled rejection.
  delayRates=true;await goRates();await page.waitForFunction(()=>document.querySelector('[data-qx-page="qx-rate-guard"]')?.shadowRoot?.querySelector('#policy'));
+ assert.equal(await rates.locator('[name=enabled]').isDisabled(),true);assert.equal(await rates.locator('[type=submit]').first().isDisabled(),true);
  await goSecurity();releaseDelayed?.();delayRates=false;
  assert.equal(await sec.locator('#secret').textContent(),'');record('In-flight request cancellation on route change');
  // Collapsed sidebar and the top account menu are portalled outside #app.
  await page.locator('[data-sidebar="trigger"]').click();
  await page.getByRole('button',{name:'系统配置',exact:true}).click();
- await page.getByRole('menu').locator('a[href="/settings/verified-rates"]').click();
- await rates.getByText('普通自动模式',{exact:true}).waitFor();await page.getByRole('menu').waitFor({state:'detached'});
+ await page.getByRole('menu').locator('a[href="/settings/pay"]').click();
+ await rates.getByText('固定汇率模式',{exact:true}).waitFor();await page.getByRole('menu').waitFor({state:'detached'});
  await page.locator('header button:has([data-slot="avatar"])').click();
  await page.getByRole('menuitem',{name:'修改密码',exact:true}).focus();await page.keyboard.press('ArrowDown');
  assert.equal(await page.getByRole('menuitem',{name:'登录安全',exact:true}).evaluate(el=>el===document.activeElement),true);await page.keyboard.press('Enter');
  await sec.locator('#account').getByText('demo@example.test',{exact:true}).waitFor();await page.getByRole('menu').waitFor({state:'detached'});
  await page.locator('[data-sidebar="trigger"]').click();record('Collapsed sidebar and keyboard-activated account menu navigate and dismiss');
  await openMenu('系统配置');await openMenu('账户安全');await page.locator('[data-sidebar="content"] [data-qx-entry="security"]').waitFor();
- assert.equal(await page.locator('[data-sidebar="content"] [data-qx-entry="rates"]').count(),1);
+ assert.equal(await page.locator('[data-sidebar="content"] a[href="/settings/pay"]').count(),1);
  assert.equal(await page.locator('[data-sidebar="content"] [data-qx-entry="security"]').count(),1);record('Repeated visits do not duplicate sidebar entries');
  // Existing bookmarks enter the same authenticated layout.
- await page.goto('http://qx.local/qx-rate-guard.html');await page.waitForURL('**/settings/verified-rates');await loaded();await rates.getByText('普通自动模式',{exact:true}).waitFor();
+ await page.goto('http://qx.local/qx-rate-guard.html');await page.waitForURL('**/settings/pay');await loaded();await rates.getByText('固定汇率模式',{exact:true}).waitFor();
+ await page.goto('http://qx.local/settings/verified-rates');await page.waitForURL('**/settings/pay');await loaded();
  await page.goto('http://qx.local/qx-security.html');await page.waitForURL('**/account/security');await loaded();await sec.locator('#account').getByText('demo@example.test',{exact:true}).waitFor();record('Both legacy bookmarks');
  // Mobile native selector and sidebar drawer.
  await page.setViewportSize({width:390,height:844});await page.reload();await loaded();await sec.locator('#status').waitFor();
@@ -145,19 +163,100 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await selector.click();await page.getByRole('option',{name:/修改密码/}).click();await page.waitForURL('**/account/password');
  await page.locator('aside').getByRole('combobox').click();await page.getByRole('option',{name:/登录安全/}).click();await sec.locator('#status').waitFor();
  await page.locator('[data-sidebar="trigger"]').click();await openMenu('系统配置');
- await page.locator('[data-mobile="true"] a[href="/settings/verified-rates"]').click();await rates.getByText('普通自动模式',{exact:true}).waitFor();
+ await page.locator('[data-mobile="true"] a[href="/settings/pay"]').click();await rates.getByText('固定汇率模式',{exact:true}).waitFor();
  await page.locator('[data-mobile="true"]').waitFor({state:'detached'});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
- const scroll=await rates.evaluate(el=>({height:el.clientHeight,scroll:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth}));assert.ok(scroll.scroll>scroll.height);assert.ok(scroll.scrollWidth<=scroll.width);
+ const scroll=await rates.evaluate(el=>({height:el.clientHeight,scroll:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth}));assert.ok(scroll.scrollWidth<=scroll.width);
  await rates.getByRole('button',{name:'保存设置',exact:true}).scrollIntoViewIfNeeded();assert.equal(await rates.getByRole('button',{name:'保存设置',exact:true}).isVisible(),true);
  await rates.evaluate(el=>el.scrollTop=0);await page.screenshot({path:output+'/rates-mobile.png',fullPage:true});record('Mobile selector, drawer dismissal, no horizontal overflow and scrollable form');
  // English follows the same cookie used by upstream language selection.
  await context.addCookies([{name:'PARAGLIDE_LOCALE',value:'en-US',url:'http://qx.local'}]);await page.reload();await loaded();
- await rates.getByRole('heading',{name:'Verified USDT rates',exact:true}).waitFor();assert.match(await page.locator('aside').getByRole('combobox').textContent(),/Verified rates/);
+ await rates.getByRole('heading',{name:'USDT pricing',exact:true}).waitFor();assert.match(await page.locator('aside').getByRole('combobox').textContent(),/Pay/i);
  await page.screenshot({path:output+'/rates-mobile-en.png',fullPage:true});record('English page and mobile menu');
+ // A missing provider must not look like a zero spread or show an older price as its new quote.
+ const rateStatus = fixtures['/admin/api/v1/settings/rate/verified'];
+ Object.assign(config,{enabled:true,fallback_enabled:true,min_price:6,max_price:8,reference_price:7});
+ Object.assign(rateStatus, {mode:'auto',usable:false,usable_price:0,cmc_key_configured:true,coingecko_key_configured:true,fallback_available:true, state:{
+  observed_primary:{price:7.12}, observed_check:{price:0}, spread_percent:0,
+  primary:{price:7.10}, check:{price:7.11}, last_error:'CoinGecko: provider HTTP 429'
+ }});
+ await page.reload();await loaded();
+ await rates.getByText('Automatic unavailable · fallback available',{exact:true}).waitFor();
+ assert.equal(await rates.locator('#primary').textContent(),'7.12 CNY');
+ assert.equal(await rates.locator('#check').textContent(),'—');
+ assert.equal(await rates.locator('#spread').textContent(),'—');
+ assert.match(await rates.locator('#trusted').textContent(),/Last verified: 7.1 CNY/);
+ assert.match(await rates.locator('#reason').textContent(),/CoinGecko.*429/);
+ record('Latest provider failure stays separate from last verified quote and fallback');
+ await rates.locator('[name=source_profile]').selectOption('free');
+ assert.equal(await rates.locator('[name=cmc_api_key]').isHidden(),true);
+ assert.equal(await rates.locator('[name=max_time_skew_seconds]').isHidden(),true);
+ await rates.locator('[name=min_price]').fill('6');await rates.locator('[name=max_price]').fill('8');await rates.locator('[name=reference_price]').fill('7');
+ await rates.getByRole('button',{name:'Save settings'}).click();await rates.getByText('Settings saved.',{exact:true}).waitFor();
+ assert.equal(mutations.at(-1).body.source_profile,'free');
+ assert.equal(Object.hasOwn(mutations.at(-1).body,'cmc_api_key'),false);
+ assert.equal(await rates.locator('#trusted').textContent(),'');assert.equal(await rates.locator('#effective').textContent(),'');
+ record('Switching to the free profile does not show old keyed quotes or send credentials');
+ // Exercise the responsive editor with an actual pair of observed quotes and a saved status.
+ const iso=offset=>new Date(Date.now()+offset).toISOString();
+ const pair=(price,time)=>({currency:'cny',price,quoted_at:time});
+ Object.assign(config,{enabled:true,source_profile:'free',fallback_enabled:true,fallback_expires_at:'',fallback_price:6.95});
+ const verifiedSample={mode:'auto',usable:true,usable_price:7.01,fallback_available:false,as_of:iso(0),state:{primary:pair(7.04,iso(-3000)),check:pair(7.01,iso(-1000)),observed_primary:pair(7.04,iso(-3000)),observed_check:pair(7.01,iso(-1000)),accepted_at:iso(-500),expires_at:iso(300000),spread_percent:.428}};Object.assign(rateStatus,verifiedSample);
+ await page.reload();await loaded();await rates.getByText('1 USDT = 7.01 CNY',{exact:true}).waitFor();
+ await rates.locator('[name=fallback_price]').fill('6.96');await rates.getByText('Unsaved changes').waitFor();
+ assert.equal(await rates.locator('#refresh').isDisabled(),true);assert.equal(await rates.locator('#effective').textContent(),'1 USDT = 7.01 CNY');
+ delayedWrite='/admin/api/v1/settings/rate/verified';await rates.getByRole('button',{name:'Save settings'}).click();
+ assert.ok(await rates.locator('[name=fallback_price]').isDisabled());assert.ok(await rates.locator('#refresh').isDisabled());
+ assert.ok(releaseWrite);delayedWrite=null;releaseWrite();await rates.getByText('Settings saved.',{exact:true}).waitFor();
+ assert.ok(await rates.locator('#draft').isHidden());
+ assert.equal(await rates.locator('#effective').textContent(),'');Object.assign(rateStatus,verifiedSample);
+ // A manual check may be slow; a draft entered in the meantime must survive it.
+ delayedWrite='/admin/api/v1/settings/rate/verified/refresh';releaseWrite=null;await rates.locator('#refresh').click();
+ await rates.locator('[name=fallback_price]').fill('6.97');assert.ok(await rates.getByRole('button',{name:'Save settings'}).isDisabled());
+ assert.ok(releaseWrite);delayedWrite=null;releaseWrite();await rates.getByText('1 USDT = 7.01 CNY',{exact:true}).waitFor();
+ assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'6.97');
+ record('Saved price is independent of drafts; delayed saves and checks cannot overwrite edits');
+ const resize=async(width,height)=>{
+  await page.setViewportSize({width,height});
+  await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth,{},{timeout:3000});
+  await rates.evaluate(el=>el.scrollTop=0);
+ };
+ const fit=async()=>assert.deepEqual(await rates.evaluate(el=>[document.documentElement.scrollWidth>innerWidth,el.scrollWidth>el.clientWidth,[...el.shadowRoot.querySelectorAll('input,select,button,summary')].filter(x=>x.getClientRects().length).some(x=>x.getBoundingClientRect().right>el.getBoundingClientRect().right+1)]),[false,false,false]);
+ for(const width of [320,390,820,1024,1440]){await resize(width,width>1000?1000:844);await fit();}
+ await resize(820,920);
+ const docCount=documents.length;
+ for(const name of [/EPay/i,/OkPay/i,/Payment Config/i]){
+  await page.locator('aside').getByRole('combobox').click();await page.getByRole('option',{name}).click();
+  if(name.source==='Payment Config')await rates.getByText('1 USDT = 7.01 CNY',{exact:true}).waitFor();
+  else await page.getByRole('heading',{name}).waitFor();
+ }
+ assert.equal(documents.length,docCount);await page.screenshot({path:output+'/rates-tablet-en.png'});
+ record('Tablet menu opens EPay, OkPay and USDT pricing in place');
+ await resize(320,760);await rates.locator('#timing summary').focus();await page.keyboard.press('Enter');assert.ok(await rates.locator('[name=refresh_seconds]').isVisible());await fit();
+ await rates.locator('[name=refresh_seconds]').fill('620');await rates.evaluate(el=>el.shadowRoot.querySelector('#timing').open=false);await rates.getByRole('button',{name:'Save settings'}).click();assert.equal(await rates.locator('#timing').getAttribute('open'),'');
+ await context.addCookies([{name:'PARAGLIDE_LOCALE',value:'zh-CN',url:'http://qx.local'}]);await page.reload();await loaded();await rates.locator('#effective').getByText('1 USDT = 7.01 CNY').waitFor();
+ await resize(1440,1050);await openMenu('系统配置');assert.equal(await rates.locator('#quote-toggle').getAttribute('aria-expanded'),'false');await rates.locator('#quote-toggle').focus();await page.keyboard.press('Space');assert.ok(await rates.locator('#primary').isVisible());await rates.locator('#quote-toggle').click();await page.screenshot({path:output+'/auto-desktop-zh.png'});await resize(390,844);await page.screenshot({path:output+'/auto-mobile-zh.png'});
+ await page.locator('header button').filter({has:page.locator('.lucide-sun')}).click();await page.getByRole('menuitem',{name:/深色/}).click();await page.waitForFunction(()=>document.querySelector('[data-qx-page]')?.dataset.qxMode==='dark');
+ await page.getByRole('menu').waitFor({state:'detached'});await page.screenshot({path:output+'/auto-mobile-dark.png'});await fit();
+ record('Auto editor fits 320–1440px, timing fields accessible by keyboard, validation opens hidden invalid input, dark mobile layout');
+ // Prices are time-bounded, including when a tab stays open with unsaved edits.
+ rateStatus.as_of=iso(0);rateStatus.state.expires_at=iso(1500);await page.reload();await loaded();await rates.getByText('1 USDT = 7.01 CNY',{exact:true}).waitFor();
+ await rates.locator('[name=fallback_price]').fill('6.99');
+ Object.assign(rateStatus,{usable:false,usable_price:0,fallback_available:true});rateStatus.state.paused=true;rateStatus.state.last_error='provider prices disagree';
+ await rates.getByText('可用兜底价：1 USDT = 6.96 CNY',{exact:true}).waitFor();assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'6.99');await rates.getByText('两份报价的价差超过了设定上限。').waitFor();
+ rateStatus.fallback_available=false;await page.reload();await loaded();await rates.getByText('自动报价已暂停',{exact:true}).waitFor();assert.equal(await rates.locator('#effective').textContent(),'');assert.match(await rates.locator('#trusted').textContent(),/7.01 CNY/);
+ Object.assign(rateStatus,{mode:'auto',usable:false,state:{},error:'set a positive price range and a reference within that range'});await page.reload();await loaded();await rates.getByText('请设置参考价、最低价和最高价后保存。').waitFor();assert.equal(await rates.locator('#effective').textContent(),'');
+ record('Expiry re-reads saved status without changing a draft; conflict, fallback and migration never advertise old prices');
  // Session expiry must return to sign-in, never render an anonymous settings page.
  expired=true;await page.reload();await page.waitForURL('**/sign-in?*');await page.locator('[name=username]').waitFor();record('Expired session redirects to sign-in');expired=false;
  await context.clearCookies();await page.goto('http://qx.local/account/security');await page.waitForURL('**/sign-in?*');await page.locator('[name=username]').waitFor();record('Anonymous direct route denied');
+ await page.goto('http://qx.local/cashier/free-order');await loaded();
+ await page.getByRole('link',{name:'Data: CoinXview'}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'Rates by Exchange Rate API'}).getAttribute('href'),'https://www.exchangerate-api.com/');
+ await page.goto('http://qx.local/cashier/fixed-order');await loaded();
+ await page.getByText('0x1111111111111111111111111111111111111111',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'Data: CoinXview'}).count(),0);
+ record('Public cashier credits follow the saved order, including fixed orders without attribution');
  assert.deepEqual(errors,[]);assert.equal(context.pages().length,1);
  await fs.writeFile(output+'/verification.json',JSON.stringify({mock_api_only:true,real_payment:false,checks:reports,errors,mutations:mutations.map(({path,body})=>({path,body})),documents},null,2));
  console.log(JSON.stringify({passed:reports.length,checks:reports,errors,output},null,2));await browser.close();

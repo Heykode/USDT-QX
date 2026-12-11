@@ -1,0 +1,13 @@
+/* Keep the upstream settings selector and its localized routes on tablets as
+   well as phones. The horizontal menu otherwise runs behind the open sidebar. */
+@media (min-width: 768px) and (max-width: 1199px) {
+  main > div:has(> aside a[href="/settings/pay"]) { flex-direction: column; gap: .5rem; }
+  main aside:has(a[href="/settings/pay"]) { width: 100%; margin: 0; }
+  main aside:has(a[href="/settings/pay"]) > div:has([role="combobox"]) { display: block; }
+  main aside:has(a[href="/settings/pay"]) > div:has(nav) { display: none; }
+  main aside:has(a[href="/settings/pay"]) + div { min-height: 0; }
+  body:has(main aside a[href="/settings/pay"]) header button:has(kbd) { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+}
+@media (max-width: 1199px) {
+  main aside:has(a[href="/settings/pay"]) [role="combobox"] { width: max-content; min-width: min(14rem, 100%); max-width: 100%; }
+}
