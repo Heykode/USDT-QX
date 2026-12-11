@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/base64"
 	"fmt"
+	stdmath "math"
 	"math/big"
 	"net/http"
 	"strings"
@@ -30,6 +31,20 @@ func newCreateTransactionRequest(orderID string, amount float64) *request.Create
 		Network:   "tron",
 		Amount:    amount,
 		NotifyUrl: "https://93.184.216.34/callback",
+	}
+}
+
+func TestCreateTransactionRejectsNonFiniteAmounts(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+
+	if _, err := CreateTransaction(nil, nil); err != constant.PayAmountErr {
+		t.Fatalf("nil request error = %v, want %v", err, constant.PayAmountErr)
+	}
+	for _, amount := range []float64{stdmath.NaN(), stdmath.Inf(1), stdmath.Inf(-1)} {
+		if _, err := CreateTransaction(newCreateTransactionRequest("invalid-amount", amount), nil); err != constant.PayAmountErr {
+			t.Errorf("amount %v error = %v, want %v", amount, err, constant.PayAmountErr)
+		}
 	}
 }
 

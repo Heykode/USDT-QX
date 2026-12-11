@@ -137,7 +137,13 @@ func dispatchPendingCallbacks() {
 	var orders []data.PendingCallbackOrder
 	err := withSQLiteBusyRetry(func() error {
 		var innerErr error
-		orders, innerErr = data.GetPendingCallbackOrders(maxRetry, batchSize)
+		orders, innerErr = data.GetPendingCallbackOrdersDue(
+			maxRetry,
+			batchSize,
+			time.Now(),
+			config.GetCallbackRetryBaseDuration(),
+			5*time.Minute,
+		)
 		return innerErr
 	})
 	if err != nil {
@@ -209,11 +215,11 @@ func sendOrderCallback(order *mdb.Orders) error {
 			return err
 		}
 
-		epayResp, err := http_client.GetHttpClient().R().SetQueryParams(formData).Get(order.NotifyUrl)
+		epayResp, err := http_client.GetCallbackHttpClient().R().SetQueryParams(formData).Get(order.NotifyUrl)
 		if err != nil {
-			return err
+			return errors.New("merchant callback request failed")
 		}
-		log.Sugar.Infof("[mq] epay notify_url response status: %d, body: %s", epayResp.StatusCode(), string(epayResp.Body()))
+		log.Sugar.Infof("[mq] epay notify_url response status: %d", epayResp.StatusCode())
 		if epayResp.StatusCode() != http.StatusOK {
 			return errors.New(epayResp.Status())
 		}
@@ -223,7 +229,7 @@ func sendOrderCallback(order *mdb.Orders) error {
 
 	default:
 
-		client := http_client.GetHttpClient()
+		client := http_client.GetCallbackHttpClient()
 		orderResp := response.OrderNotifyResponse{
 			Pid:                apiKeyRow.Pid,
 			TradeId:            order.TradeId,
@@ -246,7 +252,7 @@ func sendOrderCallback(order *mdb.Orders) error {
 			SetBody(orderResp).
 			Post(order.NotifyUrl)
 		if err != nil {
-			return err
+			return errors.New("merchant callback request failed")
 		}
 		if resp.StatusCode() != http.StatusOK {
 			return errors.New(resp.Status())
@@ -307,25 +313,6 @@ func isCallbackDue(order *data.PendingCallbackOrder, now time.Time, maxRetry int
 	if order.CallbackNum == 0 {
 		return true
 	}
-	nextRunAt := order.UpdatedAt.StdTime().Add(callbackRetryDelay(order.CallbackNum))
+	nextRunAt := order.UpdatedAt.StdTime().Add(data.CallbackRetryDelay(order.CallbackNum, config.GetCallbackRetryBaseDuration(), 5*time.Minute))
 	return !nextRunAt.After(now)
-}
-
-func callbackRetryDelay(attempts int) time.Duration {
-	if attempts <= 0 {
-		return 0
-	}
-
-	delay := config.GetCallbackRetryBaseDuration()
-	maxDelay := 5 * time.Minute
-	for i := 1; i < attempts; i++ {
-		if delay >= maxDelay/2 {
-			return maxDelay
-		}
-		delay *= 2
-	}
-	if delay > maxDelay {
-		return maxDelay
-	}
-	return delay
 }

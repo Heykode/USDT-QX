@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stdmath "math"
 	"strings"
 	"sync"
 
@@ -113,6 +114,9 @@ func buildCreateTransactionResponse(order *mdb.Orders) *response.CreateTransacti
 
 // CreateTransaction creates a new payment order.
 func CreateTransaction(req *request.CreateTransactionRequest, apiKey *mdb.ApiKey) (*response.CreateTransactionResponse, error) {
+	if req == nil || stdmath.IsNaN(req.Amount) || stdmath.IsInf(req.Amount, 0) {
+		return nil, constant.PayAmountErr
+	}
 	token := strings.ToUpper(strings.TrimSpace(req.Token))
 	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
 	network := strings.ToLower(strings.TrimSpace(req.Network))

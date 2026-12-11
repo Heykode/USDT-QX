@@ -219,6 +219,63 @@ func GetPendingCallbackOrders(maxRetry int, limit int) ([]PendingCallbackOrder, 
 	return orders, err
 }
 
+// GetPendingCallbackOrdersDue returns callbacks whose retry window is open.
+// Filtering before LIMIT prevents old, not-yet-due retries from occupying the
+// whole batch and delaying first-attempt notifications for newly paid orders.
+func GetPendingCallbackOrdersDue(maxRetry int, limit int, now time.Time, retryBase, maxDelay time.Duration) ([]PendingCallbackOrder, error) {
+	var orders []PendingCallbackOrder
+	query := dao.Mdb.Model(&mdb.Orders{}).
+		Select("trade_id", "callback_num", "callback_confirm", "updated_at").
+		Where("callback_num <= ?", maxRetry).
+		Where("callback_confirm = ?", mdb.CallBackConfirmNo).
+		Where("status = ?", mdb.StatusPaySuccess)
+
+	due := []string{"callback_num = 0"}
+	args := make([]interface{}, 0, 20)
+	if retryBase <= 0 {
+		due = append(due, "(callback_num > 0 AND updated_at <= ?)")
+		args = append(args, now)
+	} else {
+		for attempt := 1; attempt <= maxRetry; attempt++ {
+			delay := CallbackRetryDelay(attempt, retryBase, maxDelay)
+			if maxDelay > 0 && delay >= maxDelay {
+				due = append(due, "(callback_num >= ? AND updated_at <= ?)")
+				args = append(args, attempt, now.Add(-delay))
+				break
+			}
+			due = append(due, "(callback_num = ? AND updated_at <= ?)")
+			args = append(args, attempt, now.Add(-delay))
+		}
+	}
+	query = query.Where("("+strings.Join(due, " OR ")+")", args...).
+		Order("callback_num ASC, updated_at ASC")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	return orders, query.Find(&orders).Error
+}
+
+// CallbackRetryDelay returns the bounded exponential backoff for an attempt.
+func CallbackRetryDelay(attempts int, base, max time.Duration) time.Duration {
+	if attempts <= 0 || base <= 0 {
+		return 0
+	}
+	delay := base
+	if max > 0 && delay >= max {
+		return max
+	}
+	for i := 1; i < attempts; i++ {
+		if max > 0 && delay >= max/2 {
+			return max
+		}
+		delay *= 2
+		if max > 0 && delay > max {
+			return max
+		}
+	}
+	return delay
+}
+
 // SaveCallBackOrdersResp persists a callback attempt result.
 func SaveCallBackOrdersResp(order *mdb.Orders) error {
 	return dao.Mdb.Model(order).

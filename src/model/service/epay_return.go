@@ -153,6 +153,21 @@ func ResolveEPayReturnRedirect(tradeID string) (*EPayReturnRedirect, error) {
 		}, nil
 	}
 
+	if order.ParentTradeId != "" {
+		paidAttempt := order
+		parent, err := GetOrderInfoByTradeId(paidAttempt.ParentTradeId)
+		if err != nil {
+			return nil, err
+		}
+		if !isEPayOrder(parent) ||
+			parent.Status != mdb.StatusPaySuccess ||
+			parent.ApiKeyID != paidAttempt.ApiKeyID ||
+			parent.PayBySubId != paidAttempt.ID {
+			return nil, constant.EPayReturnSignatureErr
+		}
+		order = parent
+	}
+
 	rawMerchantURL := strings.TrimSpace(order.RedirectUrl)
 	if rawMerchantURL == "" {
 		return nil, constant.OrderRedirectURLErr

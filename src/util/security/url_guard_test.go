@@ -43,6 +43,7 @@ func TestValidatePublicHTTPURLRejectsUnsafeURLs(t *testing.T) {
 		"http://172.16.0.1/notify",
 		"http://172.31.255.255/notify",
 		"http://192.168.1.1/notify",
+		"http://100.64.0.1/notify",
 		"http://169.254.1.1/notify",
 		"http://169.254.169.254/latest/meta-data/",
 	}
@@ -53,6 +54,28 @@ func TestValidatePublicHTTPURLRejectsUnsafeURLs(t *testing.T) {
 				t.Fatalf("ValidatePublicHTTPURL(%q) returned nil, want error", raw)
 			}
 		})
+	}
+}
+
+func TestDialPublicContextRejectsUnsafeDNSResultBeforeConnecting(t *testing.T) {
+	withLookupIPAddr(t, func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("10.0.0.1")}}, nil
+	})
+	originalDial := callbackDialContext
+	dialCalls := 0
+	callbackDialContext = func(context.Context, string, string) (net.Conn, error) {
+		dialCalls++
+		return nil, errors.New("must not dial")
+	}
+	t.Cleanup(func() {
+		callbackDialContext = originalDial
+	})
+
+	if _, err := DialPublicContext(context.Background(), "tcp", "merchant.example:443"); err == nil {
+		t.Fatal("DialPublicContext accepted a DNS result containing a private address")
+	}
+	if dialCalls != 0 {
+		t.Fatalf("dial calls = %d, want 0 for unsafe DNS result", dialCalls)
 	}
 }
 

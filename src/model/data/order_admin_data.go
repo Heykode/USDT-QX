@@ -57,6 +57,18 @@ func ListOrders(f OrderListFilter) ([]mdb.Orders, int64, error) {
 	return rows, total, err
 }
 
+// ListOrdersForExport returns up to 10,000 matching rows for CSV export.
+// Keep this separate from ListOrders so the UI's 200-row page limit does not
+// silently truncate an export.
+func ListOrdersForExport(f OrderListFilter) ([]mdb.Orders, error) {
+	var rows []mdb.Orders
+	err := buildOrderListQuery(f).
+		Order("id DESC").
+		Limit(10000).
+		Find(&rows).Error
+	return rows, err
+}
+
 func buildOrderListQuery(f OrderListFilter) *gorm.DB {
 	tx := dao.Mdb.Model(&mdb.Orders{})
 	if !f.IncludeSettledParents {

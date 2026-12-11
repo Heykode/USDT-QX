@@ -2,6 +2,7 @@ package data
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -12,6 +13,107 @@ import (
 	"github.com/GMWalletApp/epusdt/model/mdb"
 	"github.com/xssnick/tonutils-go/address"
 )
+
+func TestListOrdersForExportExceedsAdminPageLimit(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+
+	orders := make([]mdb.Orders, 205)
+	for i := range orders {
+		orders[i] = mdb.Orders{
+			TradeId: fmt.Sprintf("export-trade-%03d", i),
+			OrderId: fmt.Sprintf("export-order-%03d", i),
+			Status:  mdb.StatusWaitPay,
+			Network: mdb.NetworkTron,
+			Token:   "USDT",
+		}
+	}
+	if err := dao.Mdb.CreateInBatches(&orders, 50).Error; err != nil {
+		t.Fatalf("create export orders: %v", err)
+	}
+
+	filter := OrderListFilter{Page: 1, PageSize: 10000, Network: mdb.NetworkTron, Token: "USDT"}
+	page, total, err := ListOrders(filter)
+	if err != nil {
+		t.Fatalf("list orders: %v", err)
+	}
+	if total != 205 || len(page) != 200 {
+		t.Fatalf("admin page rows/total = %d/%d, want 200/205", len(page), total)
+	}
+
+	exported, err := ListOrdersForExport(filter)
+	if err != nil {
+		t.Fatalf("export orders: %v", err)
+	}
+	if len(exported) != 205 || exported[0].TradeId != "export-trade-204" {
+		t.Fatalf("export rows/newest order = %d/%q, want 205/export-trade-204", len(exported), exported[0].TradeId)
+	}
+}
+
+func TestGetPendingCallbackOrdersDueDoesNotLetBackoffRowsHideNewOrders(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+
+	now := time.Now()
+	orders := make([]mdb.Orders, 105)
+	for i := range orders {
+		orders[i] = mdb.Orders{
+			TradeId:         fmt.Sprintf("callback-backoff-%03d", i),
+			OrderId:         fmt.Sprintf("callback-backoff-order-%03d", i),
+			Status:          mdb.StatusPaySuccess,
+			CallbackNum:     1,
+			CallBackConfirm: mdb.CallBackConfirmNo,
+		}
+	}
+	if err := dao.Mdb.CreateInBatches(&orders, 50).Error; err != nil {
+		t.Fatalf("create backoff orders: %v", err)
+	}
+	if err := dao.Mdb.Model(&mdb.Orders{}).
+		Where("trade_id LIKE ?", "callback-backoff-%").
+		UpdateColumn("updated_at", now).Error; err != nil {
+		t.Fatalf("set backoff timestamps: %v", err)
+	}
+
+	dueRetry := &mdb.Orders{
+		TradeId:         "callback-retry-due",
+		OrderId:         "callback-retry-due-order",
+		Status:          mdb.StatusPaySuccess,
+		CallbackNum:     1,
+		CallBackConfirm: mdb.CallBackConfirmNo,
+	}
+	newOrder := &mdb.Orders{
+		TradeId:         "callback-first-attempt",
+		OrderId:         "callback-first-attempt-order",
+		Status:          mdb.StatusPaySuccess,
+		CallbackNum:     0,
+		CallBackConfirm: mdb.CallBackConfirmNo,
+	}
+	if err := dao.Mdb.Create(dueRetry).Error; err != nil {
+		t.Fatalf("create due retry: %v", err)
+	}
+	if err := dao.Mdb.Model(dueRetry).UpdateColumn("updated_at", now.Add(-2*time.Second)).Error; err != nil {
+		t.Fatalf("age due retry: %v", err)
+	}
+	if err := dao.Mdb.Create(newOrder).Error; err != nil {
+		t.Fatalf("create new callback order: %v", err)
+	}
+
+	pending, err := GetPendingCallbackOrdersDue(2, 100, now, time.Second, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("get due callbacks: %v", err)
+	}
+	if len(pending) != 2 || pending[0].TradeId != newOrder.TradeId || pending[1].TradeId != dueRetry.TradeId {
+		t.Fatalf("due callback batch = %+v, want first-attempt then overdue retry", pending)
+	}
+
+	pending, err = GetPendingCallbackOrdersDue(100000, 100, now, time.Second, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("get due callbacks with a large retry setting: %v", err)
+	}
+	if len(pending) != 2 || pending[0].TradeId != newOrder.TradeId || pending[1].TradeId != dueRetry.TradeId {
+		t.Fatalf("large-retry callback batch = %+v, want first-attempt then overdue retry", pending)
+	}
+}
 
 func TestEvmTransactionLockAddressIsCaseInsensitive(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)

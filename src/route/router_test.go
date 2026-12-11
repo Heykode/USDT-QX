@@ -270,6 +270,35 @@ func mustCreateEPayOrder(t *testing.T, e *echo.Echo, orderID string, returnURL s
 	return strings.TrimPrefix(location, "/pay/checkout-counter/")
 }
 
+func TestEpaySubmitRejectsNonFiniteMoney(t *testing.T) {
+	e := setupTestEnv(t)
+	for index, money := range []string{"NaN", "Inf", "-Inf"} {
+		orderID := fmt.Sprintf("epay-invalid-money-%d", index)
+		values := signEpayValues(url.Values{
+			"pid":          {"1"},
+			"name":         {orderID},
+			"type":         {"alipay"},
+			"money":        {money},
+			"out_trade_no": {orderID},
+			"notify_url":   {"https://93.184.216.34/notify"},
+			"return_url":   {"https://merchant.example/return"},
+		})
+		req := httptest.NewRequest(http.MethodGet, "/payments/epay/v1/order/create-transaction/submit.php?"+values.Encode(), nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("money=%q status = %d, want %d; body=%s", money, rec.Code, http.StatusBadRequest, rec.Body.String())
+		}
+		order, err := data.GetOrderInfoByOrderId(orderID)
+		if err != nil {
+			t.Fatalf("look up rejected order %q: %v", orderID, err)
+		}
+		if order.ID != 0 {
+			t.Errorf("non-finite order %q was persisted: %+v", orderID, order)
+		}
+	}
+}
+
 func TestRootPostRoute(t *testing.T) {
 	e := setupTestEnv(t)
 

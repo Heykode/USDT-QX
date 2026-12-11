@@ -15,8 +15,21 @@ import (
 	"github.com/GMWalletApp/epusdt/model/dao"
 	"github.com/GMWalletApp/epusdt/model/data"
 	"github.com/GMWalletApp/epusdt/model/mdb"
+	"github.com/GMWalletApp/epusdt/util/http_client"
 	"github.com/GMWalletApp/epusdt/util/sign"
+	"github.com/go-resty/resty/v2"
 )
+
+func allowLocalCallbacksInTest(t *testing.T) {
+	t.Helper()
+	previous := http_client.CallbackClientFactory
+	http_client.CallbackClientFactory = func() *resty.Client {
+		return resty.New().SetRedirectPolicy(resty.NoRedirectPolicy())
+	}
+	t.Cleanup(func() {
+		http_client.CallbackClientFactory = previous
+	})
+}
 
 func TestCleanupExpiredTransactionLocksRetriesSQLiteBusy(t *testing.T) {
 	attempts := 0
@@ -177,6 +190,7 @@ func TestProcessExpiredOrdersKeepsPaidOrdersPaid(t *testing.T) {
 func TestDispatchPendingCallbacksHonorsBackoffAndPersistsSuccess(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 	// Persisted callback state is visible before worker cleanup completes.
 	defer callbackWorkers.Wait()
 
@@ -236,6 +250,7 @@ func TestDispatchPendingCallbacksHonorsBackoffAndPersistsSuccess(t *testing.T) {
 func TestDispatchPendingCallbacksResumesRetryAfterRestart(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 	// Persisted callback state is visible before worker cleanup completes.
 	defer callbackWorkers.Wait()
 
@@ -313,6 +328,7 @@ func TestDispatchPendingCallbacksResumesRetryAfterRestart(t *testing.T) {
 func TestDispatchPendingCallbacksEpayRequiresAck(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 	// Persisted callback state is visible before worker cleanup completes.
 	defer callbackWorkers.Wait()
 
@@ -369,6 +385,7 @@ func TestDispatchPendingCallbacksEpayRequiresAck(t *testing.T) {
 func TestDispatchPendingCallbacksEpayAcceptsTrimmedOk(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 	// Persisted callback state is visible before worker cleanup completes.
 	defer callbackWorkers.Wait()
 
@@ -470,6 +487,7 @@ func TestResolveOrderApiKeyReturnsEnabledRow(t *testing.T) {
 func TestSendOrderCallbackGmpayUsesApiKeySecretByPid(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 
 	key := &mdb.ApiKey{
 		Name:      "gmpay-key",
@@ -552,9 +570,52 @@ func TestSendOrderCallbackGmpayUsesApiKeySecretByPid(t *testing.T) {
 	}
 }
 
+func TestSendOrderCallbackDoesNotFollowRedirect(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+	allowLocalCallbacksInTest(t)
+
+	var redirectedRequests int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&redirectedRequests, 1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer destination.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL, http.StatusFound)
+	}))
+	defer source.Close()
+
+	key, err := data.GetEnabledApiKey("test-token")
+	if err != nil || key == nil {
+		t.Fatalf("load test api key: %v", err)
+	}
+	order := &mdb.Orders{
+		TradeId:            "trade_callback_redirect",
+		OrderId:            "order_callback_redirect",
+		Amount:             1,
+		Currency:           "CNY",
+		ActualAmount:       1,
+		Status:             mdb.StatusPaySuccess,
+		NotifyUrl:          source.URL,
+		BlockTransactionId: "block_callback_redirect",
+		ApiKeyID:           key.ID,
+		PaymentType:        mdb.PaymentTypeGmpay,
+	}
+
+	if err := sendOrderCallback(order); err == nil {
+		t.Fatal("redirect response unexpectedly acknowledged the callback")
+	}
+	if got := atomic.LoadInt32(&redirectedRequests); got != 0 {
+		t.Fatalf("redirect destination requests = %d, want 0", got)
+	}
+}
+
 func TestSendOrderCallbackEpayUsesApiKeySecretByPid(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 
 	key := &mdb.ApiKey{
 		Name:      "epay-key",
@@ -668,6 +729,7 @@ func TestSendOrderCallbackEpayUsesApiKeySecretByPid(t *testing.T) {
 func TestSendOrderCallbackEpayPreservesStoredAlipayType(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 
 	key := &mdb.ApiKey{
 		Name:      "epay-key-stored-type",
@@ -739,6 +801,7 @@ func TestSendOrderCallbackEpayPreservesStoredAlipayType(t *testing.T) {
 func TestDispatchPendingCallbacksEpayAcceptsSuccessAck(t *testing.T) {
 	cleanup := testutil.SetupTestDatabases(t)
 	defer cleanup()
+	allowLocalCallbacksInTest(t)
 	// Persisted callback state is visible before worker cleanup completes.
 	defer callbackWorkers.Wait()
 

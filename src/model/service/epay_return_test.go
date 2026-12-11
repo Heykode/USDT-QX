@@ -107,6 +107,91 @@ func TestBuildEPayResultParamsFallsBackToAlipayWhenTypeMissing(t *testing.T) {
 	}
 }
 
+func TestResolveEPayReturnForPaidChildUsesMerchantParentOrder(t *testing.T) {
+	cleanup := testutil.SetupTestDatabases(t)
+	defer cleanup()
+
+	apiKey := &mdb.ApiKey{
+		Name:      "epay-return-parent",
+		Pid:       "9301",
+		SecretKey: "epay-return-parent-secret",
+		Status:    mdb.ApiKeyStatusEnable,
+	}
+	if err := dao.Mdb.Create(apiKey).Error; err != nil {
+		t.Fatalf("create api key: %v", err)
+	}
+	parent := &mdb.Orders{
+		TradeId:     "epay-return-parent-trade",
+		OrderId:     "newapi-original-order",
+		Amount:      70,
+		Currency:    "CNY",
+		Status:      mdb.StatusPaySuccess,
+		EpayType:    "usdt.bsc",
+		PaymentType: mdb.PaymentTypeEpay,
+		RedirectUrl: "https://newapi.example/pay/return",
+		ApiKeyID:    apiKey.ID,
+	}
+	if err := dao.Mdb.Create(parent).Error; err != nil {
+		t.Fatalf("create parent order: %v", err)
+	}
+	child := &mdb.Orders{
+		TradeId:       "epay-return-child-trade",
+		OrderId:       "epay-return-child-trade",
+		ParentTradeId: parent.TradeId,
+		Amount:        parent.Amount,
+		Currency:      parent.Currency,
+		Status:        mdb.StatusPaySuccess,
+		PaymentType:   mdb.PaymentTypeEpay,
+		EpayType:      "usdt.bsc",
+		ApiKeyID:      apiKey.ID,
+	}
+	if err := dao.Mdb.Create(child).Error; err != nil {
+		t.Fatalf("create paid child order: %v", err)
+	}
+	if err := dao.Mdb.Model(parent).Update("pay_by_sub_id", child.ID).Error; err != nil {
+		t.Fatalf("link paid child to parent: %v", err)
+	}
+
+	redirect, err := ResolveEPayReturnRedirect(child.TradeId)
+	if err != nil {
+		t.Fatalf("resolve child return: %v", err)
+	}
+	target, err := url.Parse(redirect.TargetURL)
+	if err != nil {
+		t.Fatalf("parse merchant return: %v", err)
+	}
+	query := target.Query()
+	if !redirect.IsMerchantRedirect ||
+		query.Get("trade_no") != parent.TradeId ||
+		query.Get("out_trade_no") != parent.OrderId ||
+		query.Get("type") != parent.EpayType {
+		t.Fatalf("return was not signed from original parent order: %+v", query)
+	}
+	signParams := map[string]interface{}{
+		"pid":          query.Get("pid"),
+		"trade_no":     query.Get("trade_no"),
+		"out_trade_no": query.Get("out_trade_no"),
+		"type":         query.Get("type"),
+		"name":         query.Get("name"),
+		"money":        query.Get("money"),
+		"trade_status": query.Get("trade_status"),
+	}
+	wantSignature, err := sign.Get(signParams, apiKey.SecretKey)
+	if err != nil {
+		t.Fatalf("sign original order return: %v", err)
+	}
+	if query.Get("sign") != wantSignature {
+		t.Fatal("merchant return signature does not match original parent order")
+	}
+
+	if err := dao.Mdb.Model(parent).Update("pay_by_sub_id", child.ID+1).Error; err != nil {
+		t.Fatalf("break parent settlement link: %v", err)
+	}
+	if _, err := ResolveEPayReturnRedirect(child.TradeId); err != constant.EPayReturnSignatureErr {
+		t.Fatalf("mismatched paid attempt error = %v, want %v", err, constant.EPayReturnSignatureErr)
+	}
+}
+
 func TestBuildEPayResultParamsRejectsNonNumericPid(t *testing.T) {
 	_, err := BuildEPayResultParams(&mdb.Orders{
 		TradeId: "trade_bad_pid",

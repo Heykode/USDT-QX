@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -12,8 +13,69 @@ import (
 
 const dnsLookupTimeout = 3 * time.Second
 
+var callbackSpecialUsePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
+var globalIPv6Prefix = netip.MustParsePrefix("2000::/3")
+
 var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
 	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+var callbackDialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+
+// DialPublicContext resolves a callback host, rejects unsafe addresses, then
+// connects directly to a validated IP to prevent DNS rebinding between URL
+// validation and the actual request.
+func DialPublicContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
+	defer cancel()
+
+	var addrs []net.IPAddr
+	if ip := net.ParseIP(host); ip != nil {
+		addrs = []net.IPAddr{{IP: ip}}
+	} else {
+		addrs, err = lookupIPAddr(lookupCtx, host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve callback host %q: %w", host, err)
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("callback host has no addresses")
+	}
+	for _, addr := range addrs {
+		if addr.Zone != "" {
+			return nil, errors.New("callback address has an IP zone")
+		}
+		if err := validatePublicIP(host, addr.IP); err != nil {
+			return nil, err
+		}
+	}
+	for _, addr := range addrs {
+		conn, dialErr := callbackDialContext(ctx, network, net.JoinHostPort(addr.IP.String(), port))
+		if dialErr == nil {
+			return conn, nil
+		}
+		err = dialErr
+	}
+	return nil, err
 }
 
 // ValidatePublicHTTPURL verifies that raw is an HTTP(S) URL whose host does not
@@ -75,14 +137,21 @@ func validatePublicIP(host string, ip net.IP) error {
 }
 
 func isUnsafeIP(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	return ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		!ip.IsGlobalUnicast()
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
+	}
+	if addr.Is6() && !globalIPv6Prefix.Contains(addr) {
+		return true
+	}
+	for _, prefix := range callbackSpecialUsePrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
