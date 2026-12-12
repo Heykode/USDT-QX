@@ -305,6 +305,9 @@ func registerAdminRoutes(e *echo.Echo) {
 	authed.POST("/notification-channels", admin.Ctrl.CreateNotificationChannel)
 	authed.PATCH("/notification-channels/:id", admin.Ctrl.UpdateNotificationChannel)
 	authed.POST("/notification-channels/:id/status", admin.Ctrl.ChangeNotificationChannelStatus)
+	authed.POST("/notification-channels/:id/test", admin.Ctrl.TestNotificationEmail,
+		echoMiddleware.RateLimiter(echoMiddleware.NewRateLimiterMemoryStoreWithConfig(
+			echoMiddleware.RateLimiterMemoryStoreConfig{Rate: 0.1, Burst: 3})))
 	authed.DELETE("/notification-channels/:id", admin.Ctrl.DeleteNotificationChannel)
 
 	authed.GET("/config", comm.Ctrl.GetPublicConfig) // wrap for admin console, same payload as public endpoint

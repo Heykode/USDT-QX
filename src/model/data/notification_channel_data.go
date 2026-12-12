@@ -6,6 +6,7 @@ import (
 
 	"github.com/GMWalletApp/epusdt/model/dao"
 	"github.com/GMWalletApp/epusdt/model/mdb"
+	"gorm.io/gorm"
 )
 
 // ListNotificationChannels returns all rows, optionally filtered by type.
@@ -64,7 +65,18 @@ func GetNotificationChannelByID(id uint64) (*mdb.NotificationChannel, error) {
 
 // CreateNotificationChannel inserts a new row.
 func CreateNotificationChannel(row *mdb.NotificationChannel) error {
-	return dao.Mdb.Create(row).Error
+	if row.Enabled {
+		return dao.Mdb.Create(row).Error
+	}
+	// GORM replaces false with the column default (true) on insert.
+	// Restore the requested state before the dispatcher can see the row.
+	return dao.Mdb.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(row).Error; err != nil {
+			return err
+		}
+		row.Enabled = false
+		return tx.Model(row).UpdateColumn("enabled", false).Error
+	})
 }
 
 // UpdateNotificationChannelFields patches mutable columns.

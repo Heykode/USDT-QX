@@ -77,6 +77,7 @@ No matter what kind of platform you operate, Epusdt can fit into existing paymen
 - **Async callback queue** — handles merchant notifications efficiently
 - **HTTP API** — easy integration from any language or framework
 - **Telegram Bot** — instant payment notifications and lightweight operations
+- **Email notifications** — receive payment confirmations over SMTP, independently of Telegram
 
 ---
 

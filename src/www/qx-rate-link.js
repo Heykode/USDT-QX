@@ -1,6 +1,7 @@
 // Upstream only ships compiled navigation. Extend its sidebar and account
 // menus, while routing through the same router and mobile sidebar context.
 export const entries = [
+  { section: 'settings', anchor: '/settings/telegram', href: '/settings/notifications', key: 'email', zh: '邮件通知', en: 'Email notifications' },
   { section: 'account', anchor: '/account/password', href: '/account/security', key: 'security', zh: '登录安全', en: 'Login security' },
 ];
 

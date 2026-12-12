@@ -1,22 +1,31 @@
 # 后台内部导航
 
-双源汇率和登录安全属于后台设置，现在使用与原菜单相同的 TanStack Router，在保留侧栏的情况下切换内容。刷新、直接访问和浏览器前后退也使用同一组路由。
+USDT 定价、邮件通知和登录安全使用与原菜单相同的 TanStack Router，在保留侧栏的情况下切换内容。刷新、直接访问和浏览器前后退也使用同一组路由。
 
 | 功能 | 当前路径 | 兼容的旧地址 |
 |---|---|---|
 | USDT 定价（支付设置） | `/settings/pay` | `/settings/verified-rates`、`/qx-rate-guard.html` |
+| 邮件通知 | `/settings/notifications` | 无 |
 | 登录安全 | `/account/security` | `/qx-security.html` |
 
-系统配置和账户安全继续使用上游的 Header、Main、SidebarNav 和菜单数据。支付设置沿用原有桌面和手机入口；仅登录安全额外加入账户菜单和侧栏；在手机侧栏点击后关闭抽屉。修改密码等内部链接经过同一个路由器。外部文档链接、登录失效、退出和改密后的重新登录仍保持其原有行为。
+系统配置和账户安全继续使用上游的 Header、Main、SidebarNav 和菜单数据。邮件通知紧跟 Telegram 配置，登录安全放在修改密码后。手机侧栏点击后关闭抽屉。修改密码等内部链接经过同一个路由器。外部文档链接、登录失效、退出和改密后的重新登录仍保持其原有行为。
+
+## 收款邮件
+
+1. 在「系统配置 → 邮件通知」填写发件邮箱、收件邮箱、SMTP 服务器和授权码。发件账号默认用发件邮箱；支持 TLS（默认 465）和 STARTTLS（默认 587），实际端口以服务商为准。服务器需可从网关连接，使用有效的 TLS 证书和 PLAIN 或 LOGIN 认证。
+2. 先保持关闭，保存后点「发送测试邮件」。测试只向已保存的地址投递固定内容，不创建订单。邮件服务器接受后还需到收件箱确认。多个地址用英文逗号分隔，最多 10 个，收件人彼此可见。
+3. 确认收信后打开「启用邮件通知」，勾选「收款成功」并保存。只要邮件时，到「Telegram 配置」关闭收款通知。汇率异常邮件另在「支付配置」订阅，也受邮件总开关控制。
+
+邮件跟随原有 `pay_success` 事件异步发送，未付款的订单不会触发。发送失败记录在服务日志中，不改变支付状态和商户回调，不自动补发。修改收件人时授权码留空即可；更换服务器、端口、加密方式或账号时需要重新填写。迁移时保留[安装密钥](admin-security.md)。
 
 ## 编译前端适配
 
 上游仓库没有提供完整前端工程。本实现不重写压缩 bundle，也不使用 iframe：
 
-- `qx-admin-bootstrap.js` 在加载原应用入口之前，替换支付设置内容并注册登录安全及旧地址兼容路由。通过 `createRootRouteWithContext` 和 `router.update` 重建路由表，保留原有子路由与鉴权。
+- `qx-admin-bootstrap.js` 在加载原应用入口之前，替换支付设置和原通知示例页，并注册登录安全及旧地址兼容路由。通过 `createRootRouteWithContext` 和 `router.update` 重建路由表，保留原有子路由与鉴权。
 - `qx-admin-pages.js` 复用上游组件、语言菜单数据和会话存储；设置表单放入 Shadow DOM，隔离样式，继承实际后台主题。每次进入重新挂载，离开时中止请求、清理监听器和敏感内容。
 - `qx-rate-link.js` 只为上游编译侧栏与 portal 菜单补入口，导航调用已有 router；页面内导航及手机选择器使用上游 React 组件。
-- `qx-rate-guard-content.html` 和 `qx-security-content.html` 是唯一的表单模板；对应旧 HTML 仅做地址兼容。
+- `qx-rate-guard-content.html`、`qx-email-content.html` 和 `qx-security-content.html` 是表单模板；旧 HTML 仅做地址兼容。
 - `qx-auth-bridge.css` 仅供原登录和改密验证码弹窗使用，其他表单样式不再加载到全局。
 
 适配依赖当前已提交的 `assets/*` 导出。上游前端升级后，要重新核对 `qx-admin-bootstrap.js`、`qx-admin-pages.js` 的导入文件名、导出、路由 ID、菜单数据及 `index.html` 的入口。不能只替换 assets 后跳过浏览器验证。原上游的语言选择操作会刷新页面，继续保留这个行为。

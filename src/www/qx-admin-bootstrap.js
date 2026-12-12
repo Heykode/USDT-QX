@@ -2,7 +2,7 @@
 // upstream imports here/in qx-admin-pages.js; see docs/admin-navigation.md.
 import { n as router } from './assets/router-aZWjwYfd.js';
 import { n as createRoute, t as createRootRouteWithContext } from './assets/route-CC6ptPdG.js';
-import { AuthenticatedLayout, AccountLayout, RateRedirect, RatePage, SecurityPage } from './qx-admin-pages.js';
+import { AuthenticatedLayout, AccountLayout, SettingsLayout, RateRedirect, RatePage, SecurityPage, EmailPage } from './qx-admin-pages.js';
 
 const authenticated = router.routesById['/_authenticated'];
 const settings = router.routesById['/_authenticated/settings'];
@@ -11,6 +11,8 @@ const trade = router.routesById['/cashier/$trade_id/'];
 const tradeComponent = trade.options.component;
 trade.update({ component: (await import('./qx-cashier-rates.js')).withRateCredit(trade, tradeComponent) });
 authenticated.update({ component: AuthenticatedLayout });
+settings.update({ component: SettingsLayout });
+router.routesById['/_authenticated/settings/notifications'].update({ component: EmailPage });
 router.routesById['/_authenticated/settings/pay'].update({ component: RatePage });
 account.update({ component: AccountLayout });
 settings.addChildren([...settings.children, createRoute({

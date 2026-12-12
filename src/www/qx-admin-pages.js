@@ -2,7 +2,10 @@ import { t as react } from './assets/react-CO2uhaBc.js';
 import { n as router } from './assets/router-aZWjwYfd.js';
 import { n as Outlet } from './assets/Match-5D-p-fyl.js';
 import { component as UpstreamShell } from './assets/route-TItYb9Ps.js';
-import { i as getNavigation, O as useSidebar } from './assets/search-provider-DPXFLA4q.js';
+import { i as getNavigation, O as useSidebar, N as Settings, R as Coins, L as CreditCard } from './assets/search-provider-DPXFLA4q.js';
+import { t as Send } from './assets/send-voWRQC1q.js';
+import { t as Wallet } from './assets/wallet-BZ86_VTw.js';
+import { t as createLucideIcon } from './assets/createLucideIcon-Br0Bd5k2.js';
 import { n as Header, t as Main } from './assets/main-DpDyQAvX.js';
 import { t as PageHeader } from './assets/page-header-IBw7XS2q.js';
 import { t as SidebarNav } from './assets/sidebar-nav-Cwns29Yf.js';
@@ -13,6 +16,15 @@ import { installNavigation, entries } from './qx-rate-link.js';
 
 const { createElement: h, Fragment, useEffect, useRef } = react();
 const chinese = () => (document.cookie.match(/(?:^|; )PARAGLIDE_LOCALE=([^;]+)/)?.[1] || navigator.language).startsWith('zh');
+// Lucide Mail (ISC), using the icon factory shipped with the admin bundle.
+const Mail = createLucideIcon('mail', [
+  ['path', { d: 'm22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7', key: 'flap' }],
+  ['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2', key: 'envelope' }],
+]);
+const settingsIcons = {
+  '/settings': Settings, '/settings/telegram': Send, '/settings/notifications': Mail,
+  '/settings/pay': Wallet, '/settings/epay': Coins, '/settings/okpay': CreditCard,
+};
 
 function Navigation() {
   const { setOpenMobile } = useSidebar();
@@ -31,14 +43,16 @@ function SectionLayout({ section }) {
   const group = getNavigation().navGroups.flatMap(item => item.items)
     .find(item => item.items?.some(child => child.url === entry.anchor));
   const items = group.items.map(item => ({
-    title: item.title, href: item.url, icon: h(item.icon || group.icon, { size: 18 }),
+    title: item.title, href: item.url, icon: h(item.icon || settingsIcons[item.url] || group.icon, { size: 18 }),
   }));
   const position = items.findIndex(item => item.href === entry.anchor);
-  items.splice(position + 1, 0, { title: chinese() ? entry.zh : entry.en, href: entry.href, icon: h(group.icon, { size: 18 }) });
+  items.splice(position + 1, 0, { title: chinese() ? entry.zh : entry.en, href: entry.href, icon: h(settingsIcons[entry.href] || group.icon, { size: 18 }) });
   return h(Fragment, null,
     h(Header),
     h(Main, { fixed: true },
-      h(PageHeader, { title: group.title, description: accountDescription() }),
+      h(PageHeader, { title: group.title, description: section === 'settings'
+        ? (chinese() ? '管理收银台、邮件与 Telegram 通知、汇率和收款设置。' : 'Manage checkout, email and Telegram notifications, exchange rates and payments.')
+        : accountDescription() }),
       h(Separator, { className: 'my-4 lg:my-6' }),
       h('div', { className: 'flex flex-1 flex-col space-y-2 overflow-hidden lg:flex-row lg:space-x-12 lg:space-y-0' },
         h('aside', { className: 'top-0 lg:sticky lg:w-1/5' }, h(SidebarNav, { items })),
@@ -50,6 +64,7 @@ function SectionLayout({ section }) {
 
 export function RateRedirect() { useEffect(() => { router.navigate({ to: '/settings/pay', replace: true }); }, []); return null; }
 export function AccountLayout() { return h(SectionLayout, { section: 'account' }); }
+export function SettingsLayout() { return h(SectionLayout, { section: 'settings' }); }
 
 async function resource(path, signal) {
   const response = await fetch(path, { signal, cache: 'no-cache' });
@@ -84,7 +99,7 @@ function AdminPage({ name }) {
     (async () => {
       const [html, styles, module] = await Promise.all([
         resource(`/${name}-content.html`, signal),
-        Promise.all(['/qx-rate-guard.css', ...(name === 'qx-security' ? ['/qx-security.css'] : [])].map(path => resource(path, signal))),
+        Promise.all(['/qx-rate-guard.css', ...(name === 'qx-rate-guard' ? [] : [`/${name}.css`])].map(path => resource(path, signal))),
         import(`./${name}.js`),
       ]);
       signal.throwIfAborted();
@@ -109,3 +124,4 @@ function AdminPage({ name }) {
 
 export function RatePage() { return h(AdminPage, { name: 'qx-rate-guard' }); }
 export function SecurityPage() { return h(AdminPage, { name: 'qx-security' }); }
+export function EmailPage() { return h(AdminPage, { name: 'qx-email' }); }
