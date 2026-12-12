@@ -1,0 +1,27 @@
+main { container: email / inline-size; }
+.section-heading, .actions, .options { flex-direction: row; align-items: center; gap: 10px; }
+h1 { margin: 0; letter-spacing: 0; }
+h2 { font-size: 16px; margin: 20px 0 12px; }
+fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.options { display: flex; flex-wrap: wrap; gap: 12px 28px; padding: 14px 0; border-block: 1px solid var(--qx-border); }
+.toggle { cursor: pointer; }
+.toggle input { margin: 0; flex: none; }
+input[role=switch] { appearance: none; width: 36px; height: 20px; padding: 2px; border-radius: 16px; background: var(--muted-foreground); cursor: pointer; }
+input[role=switch]::after { display: block; content: ''; border-radius: 50%; width: 16px; height: 16px; background: var(--background); }
+input[role=switch]:checked { background: var(--qx-accent); }
+input[role=switch]:checked::after { transform: translateX(16px); }
+.grid { gap: 12px 16px; }
+.server { grid-template-columns: minmax(0, 2fr) minmax(132px, 1fr) minmax(90px, .65fr); margin-bottom: 14px; }
+#channel-field { margin-bottom: 14px; }
+label, input, select { min-width: 0; }
+.grid label :is(input,select) { margin-top: auto; }
+p { font-size: 14px; line-height: 1.5; margin: 8px 0 0; }
+a { text-decoration: underline; text-underline-offset: 3px; }
+#notice:not(:empty) { border: 0; margin: 12px 0; padding: 0; }
+@container email (max-width: 540px) {
+  .grid { grid-template-columns: 1fr; }
+  .server { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  .server label:first-child { grid-column: 1/-1; }
+  .actions button { flex: auto; padding-inline: 10px; }
+  h1 { font-size: 21px; }
+}

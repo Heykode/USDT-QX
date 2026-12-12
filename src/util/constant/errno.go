@@ -50,6 +50,9 @@ var Errno = map[int]string{
 	10044: "invalid order redirect url",
 	10045: "order api key unavailable",
 	10046: "failed to build epay return signature",
+	10047: "SMTP connection or TLS negotiation failed",
+	10048: "SMTP authentication failed",
+	10049: "SMTP message was not accepted",
 }
 
 var (
@@ -100,6 +103,9 @@ var (
 	OrderRedirectURLErr        = Err(10044)
 	OrderApiKeyUnavailableErr  = Err(10045)
 	EPayReturnSignatureErr     = Err(10046)
+	EmailConnectionErr         = Err(10047)
+	EmailAuthErr               = Err(10048)
+	EmailDeliveryErr           = Err(10049)
 )
 
 type RspError struct {

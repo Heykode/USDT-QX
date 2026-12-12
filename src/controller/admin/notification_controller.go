@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -51,11 +53,19 @@ func (c *BaseAdminController) ListNotificationChannels(ctx echo.Context) error {
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
+	for i := range rows {
+		redactChannel(&rows[i])
+	}
 	return c.SucJson(ctx, rows)
 }
 
-// CreateNotificationChannel validates Config shape per type (only
-// telegram is strongly validated today) and inserts a row.
+func redactChannel(row *mdb.NotificationChannel) {
+	if strings.EqualFold(strings.TrimSpace(row.Type), mdb.NotificationTypeEmail) {
+		row.Config = notify.PublicEmailConfig(row.Config)
+	}
+}
+
+// CreateNotificationChannel validates the channel settings and inserts a row.
 // @Summary      Create notification channel
 // @Description  Create a new notification channel
 // @Tags         Admin Notifications
@@ -75,14 +85,17 @@ func (c *BaseAdminController) CreateNotificationChannel(ctx echo.Context) error 
 	if err := c.ValidateStruct(ctx, req); err != nil {
 		return c.FailJson(ctx, err)
 	}
-	if err := validateChannelConfig(req.Type, req.Config); err != nil {
+	configJSON, err := channelConfig(req.Type, req.Config, "")
+	if err != nil {
 		return c.FailJson(ctx, err)
 	}
 	eventsMap, err := normalizeChannelEvents(req.Events)
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
-	configJSON, _ := json.Marshal(req.Config)
+	if req.Type == mdb.NotificationTypeEmail && req.Events == nil {
+		eventsMap[mdb.NotifyEventPaySuccess] = true
+	}
 	eventsJSON, _ := json.Marshal(eventsMap)
 
 	enabled := true
@@ -92,7 +105,7 @@ func (c *BaseAdminController) CreateNotificationChannel(ctx echo.Context) error 
 	row := &mdb.NotificationChannel{
 		Type:    req.Type,
 		Name:    req.Name,
-		Config:  string(configJSON),
+		Config:  configJSON,
 		Events:  string(eventsJSON),
 		Enabled: enabled,
 	}
@@ -102,6 +115,7 @@ func (c *BaseAdminController) CreateNotificationChannel(ctx echo.Context) error 
 	if strings.ToLower(strings.TrimSpace(row.Type)) == mdb.NotificationTypeTelegram {
 		telegram.ReloadBotAsync("admin create telegram channel")
 	}
+	redactChannel(row)
 	return c.SucJson(ctx, row)
 }
 
@@ -126,7 +140,10 @@ func (c *BaseAdminController) UpdateNotificationChannel(ctx echo.Context) error 
 	if err != nil {
 		return c.FailJson(ctx, err)
 	}
-	isTelegram := existing != nil && existing.ID > 0 && strings.ToLower(strings.TrimSpace(existing.Type)) == mdb.NotificationTypeTelegram
+	if existing == nil || existing.ID == 0 {
+		return c.FailJson(ctx, &constant.RspError{Code: http.StatusNotFound, Msg: "notification channel not found"})
+	}
+	channelType := strings.ToLower(strings.TrimSpace(existing.Type))
 
 	req := new(UpdateNotificationChannelRequest)
 	if err := ctx.Bind(req); err != nil {
@@ -137,8 +154,11 @@ func (c *BaseAdminController) UpdateNotificationChannel(ctx echo.Context) error 
 		fields["name"] = *req.Name
 	}
 	if req.Config != nil {
-		configJSON, _ := json.Marshal(req.Config)
-		fields["config"] = string(configJSON)
+		config, err := channelConfig(channelType, req.Config, existing.Config)
+		if err != nil {
+			return c.FailJson(ctx, err)
+		}
+		fields["config"] = config
 	}
 	if req.Events != nil {
 		eventsMap, err := normalizeChannelEvents(req.Events)
@@ -154,7 +174,7 @@ func (c *BaseAdminController) UpdateNotificationChannel(ctx echo.Context) error 
 	if err := data.UpdateNotificationChannelFields(id, fields); err != nil {
 		return c.FailJson(ctx, err)
 	}
-	if isTelegram {
+	if channelType == mdb.NotificationTypeTelegram {
 		telegram.ReloadBotAsync("admin update telegram channel")
 	}
 	return c.SucJson(ctx, nil)
@@ -226,19 +246,65 @@ func (c *BaseAdminController) DeleteNotificationChannel(ctx echo.Context) error 
 	return c.SucJson(ctx, nil)
 }
 
-// validateChannelConfig enforces minimum shape. Telegram needs bot_token
-// + chat_id; webhook/email kept loose until those senders exist.
-func validateChannelConfig(channelType string, cfg map[string]interface{}) error {
-	if cfg == nil {
-		return constant.NotificationConfigErr
+// TestNotificationEmail only sends a fixed message to the saved recipients.
+// A disabled channel can be tested before opting into live notifications.
+func (c *BaseAdminController) TestNotificationEmail(ctx echo.Context) error {
+	id, err := strconv.ParseUint(ctx.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		return c.FailJson(ctx, constant.ParamsMarshalErr)
 	}
-	if channelType == mdb.NotificationTypeTelegram {
-		configJSON, _ := json.Marshal(cfg)
+	row, err := data.GetNotificationChannelByID(id)
+	if err != nil {
+		return c.FailJson(ctx, err)
+	}
+	if row.ID == 0 || row.Type != mdb.NotificationTypeEmail {
+		return c.FailJson(ctx, constant.NotificationConfigErr)
+	}
+	err = notify.SendTestEmail(ctx.Request().Context(), row.Config)
+	switch {
+	case err == nil:
+		return c.SucJson(ctx, nil)
+	case errors.Is(err, notify.ErrEmailConnection):
+		return c.FailJson(ctx, constant.EmailConnectionErr)
+	case errors.Is(err, notify.ErrEmailAuth):
+		return c.FailJson(ctx, constant.EmailAuthErr)
+	case errors.Is(err, notify.ErrEmailDelivery):
+		return c.FailJson(ctx, constant.EmailDeliveryErr)
+	default:
+		return c.FailJson(ctx, constant.NotificationConfigErr)
+	}
+}
+
+func channelConfig(channelType string, cfg map[string]interface{}, previous string) (string, error) {
+	if cfg == nil {
+		return "", constant.NotificationConfigErr
+	}
+	if channelType == mdb.NotificationTypeEmail {
+		delete(cfg, "password_configured")
+	}
+	configJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return "", constant.NotificationConfigErr
+	}
+	switch channelType {
+	case mdb.NotificationTypeEmail:
+		stored, err := notify.StoreEmailConfig(string(configJSON), previous)
+		if err != nil {
+			if errors.Is(err, notify.ErrEmailConfig) {
+				return "", constant.NotificationConfigErr
+			}
+			return "", constant.SystemErr
+		}
+		return stored, nil
+	case mdb.NotificationTypeTelegram:
+		if previous != "" {
+			break // Preserve the existing Telegram editor's PATCH semantics.
+		}
 		if _, err := notify.ParseTelegramConfig(string(configJSON)); err != nil {
-			return constant.NotificationConfigErr
+			return "", constant.NotificationConfigErr
 		}
 	}
-	return nil
+	return string(configJSON), nil
 }
 
 func normalizeChannelEvents(raw interface{}) (map[string]bool, error) {

@@ -12,6 +12,8 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await context.addCookies([{name:'access_token',value:encodeURIComponent(JSON.stringify('local-mock')),url:'http://qx.local'},{name:'PARAGLIDE_LOCALE',value:'zh-CN',url:'http://qx.local'}]);
  await context.addInitScript(()=>localStorage.setItem('auth_user',JSON.stringify({username:'demo@example.test',role:'admin'})));
  const requests=[],errors=[],mutations=[],documents=[];
+ const channels='/admin/api/v1/notification-channels';
+ let rejectMail=false;
  let expired=false, failSave=false, releaseDelayed;
  let delayRates=false, delayedWrite, releaseWrite;
  let security={username:'demo@example.test',mfa_enabled:true,recovery_codes_remaining:8};
@@ -51,6 +53,21 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
     mutations.push({path:u.pathname,body:route.request().postDataJSON(),authorization:route.request().headers().authorization});
     if(delayedWrite===u.pathname)await new Promise(resolve=>{releaseWrite=resolve;});
     if(failSave)return route.fulfill({status:500,contentType:'application/json',body:'{}'});
+    if(u.pathname===channels || u.pathname===channels+'/51'){
+     const {config:mail,...body}=route.request().postDataJSON();
+     const row=fixtures[channels][0]||{id:51};
+     if(mail){
+      const {password,...visible}=mail;
+      row.config=JSON.stringify({...visible,password_configured:true});
+     }
+     if(body.events)body.events=JSON.stringify(body.events);
+     Object.assign(row,body);fixtures[channels]=[row];
+     return json(method==='POST'?row:null);
+    }
+    if(u.pathname===channels+'/51/test'){
+     if(rejectMail)return route.fulfill({status:400,contentType:'application/json',body:'{"status_code":10048}'});
+     return json(null);
+    }
     if(u.pathname==='/admin/api/v1/settings')return json([{key:'system.amount_precision',ok:true}]);
     if(u.pathname==='/admin/api/v1/settings/rate/verified/refresh')return json(fixtures['/admin/api/v1/settings/rate/verified']);
     if(u.pathname==='/admin/api/v1/settings/rate/verified'){
@@ -247,6 +264,60 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  rateStatus.fallback_available=false;await page.reload();await loaded();await rates.getByText('自动报价已暂停',{exact:true}).waitFor();assert.equal(await rates.locator('#effective').textContent(),'');assert.match(await rates.locator('#trusted').textContent(),/7.01 CNY/);
  Object.assign(rateStatus,{mode:'auto',usable:false,state:{},error:'set a positive price range and a reference within that range'});await page.reload();await loaded();await rates.getByText('请设置参考价、最低价和最高价后保存。').waitFor();assert.equal(await rates.locator('#effective').textContent(),'');
  record('Expiry re-reads saved status without changing a draft; conflict, fallback and migration never advertise old prices');
+ // Only the in-memory API receives these inputs; no outbound email or SMTP connections.
+ const mail=page.locator('[data-qx-page="qx-email"]');
+ const input=name=>mail.locator(`[name="${name}"]`);
+ const beforeEmail=documents.length;
+ await resize(1440,1000);await openMenu('系统配置');
+ await page.locator('[data-sidebar="content"] a[href="/settings/notifications"]').click();
+ await mail.getByText('尚未配置').waitFor();
+ assert.ok(await mail.locator('#test').isDisabled());
+ assert.equal(await input('enabled').isChecked(),false);assert.ok(await input('pay_success').isChecked());
+ await input('from').fill('sender@example.test');await input('to').fill('owner@example.test');
+ await input('smtp_host').fill('smtp.example.test');await input('security').selectOption('starttls');
+ assert.equal(await input('smtp_port').inputValue(),'587');
+ await input('password').fill('local-fake-only');await mail.locator('#save').click();
+ await mail.getByText('邮件设置已保存。').waitFor();
+ assert.equal(mutations.at(-1).body.enabled,false);
+ assert.deepEqual(mutations.at(-1).body.events,{pay_success:true});
+ assert.equal(mutations.at(-1).body.config.username,'sender@example.test');
+ assert.equal(await input('password').inputValue(),'');
+ await mail.locator('#test').click();await mail.getByText(/邮件服务器已接受/).waitFor();
+ assert.deepEqual(mutations.at(-1).body,{});assert.equal(mutations.at(-1).path,channels+'/51/test');
+ await input('enabled').check();await input('to').fill('owner@example.test,other@example.test');
+ assert.ok(await mail.locator('#test').isDisabled());
+ await mail.locator('#save').click();await mail.getByText('邮件设置已保存。').waitFor();
+ assert.equal(mutations.at(-1).body.enabled,true);
+ assert.ok(!Object.hasOwn(mutations.at(-1).body.config,'password'));
+ assert.ok(!Object.hasOwn(mutations.at(-1).body,'events'));
+ rejectMail=true;await mail.locator('#test').click();await mail.getByText(/邮箱验证失败/).waitFor();rejectMail=false;
+ await input('smtp_host').fill('other.example.test');assert.ok(await input('password').evaluate(el=>el.required));
+ await input('smtp_host').fill('smtp.example.test');await page.screenshot({path:output+'/email-desktop-zh.png'});
+ await input('password').fill('discard-on-leave');
+ await mail.locator('a[href="/settings/telegram"]').click();await page.waitForURL('**/settings/telegram');
+ await page.locator('aside a[href="/settings/notifications"]').click();await mail.getByText('收款邮件已开启',{exact:true}).waitFor();
+ assert.equal(await input('password').inputValue(),'');
+ assert.equal(documents.length,beforeEmail);
+ record('Email creation, saved-only test, SMTP error, credential retention and in-place Telegram navigation');
+ await page.setViewportSize({width:390,height:844});await page.reload();await loaded();
+ await mail.getByText('收款邮件已开启',{exact:true}).waitFor();assert.match(await selector.textContent(),/邮件通知/);
+ await selector.click();await page.getByRole('option',{name:/支付配置/}).click();await rates.locator('#status').waitFor();
+ await rates.locator('#channels input').check();await rates.getByText('通知订阅已更新。').waitFor();
+ assert.deepEqual(mutations.at(-1).body.events,{pay_success:true,rate_alert:true});
+ await selector.click();await page.getByRole('option',{name:/邮件通知/}).click();await mail.locator('#status').getByText('收款邮件已开启').waitFor();
+ await input('pay_success').uncheck();await mail.locator('#save').click();await mail.getByText('邮件设置已保存。').waitFor();
+ assert.deepEqual(mutations.at(-1).body.events,{pay_success:false,rate_alert:true});
+ await mail.evaluate(el=>el.scrollTop=0);await page.screenshot({path:output+'/email-mobile-zh.png'});
+ await context.addCookies([{name:'PARAGLIDE_LOCALE',value:'en-US',url:'http://qx.local'}]);
+ await page.reload();await loaded();await mail.getByRole('heading',{name:'Email notifications'}).waitFor();
+ assert.match(await selector.textContent(),/Email notifications/);await mail.getByText('Payment emails off',{exact:true}).waitFor();
+ for(const width of [320,390,820,1024,1440]){
+  await page.setViewportSize({width,height:900});
+  assert.ok(await mail.evaluate(el=>el.scrollWidth<=el.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
+ }
+ await page.setViewportSize({width:390,height:844});await mail.locator('#test').scrollIntoViewIfNeeded();
+ await page.screenshot({path:output+'/email-mobile-en.png'});
+ record('Email settings retain other subscriptions, responsive selector and English layout');
  // Session expiry must return to sign-in, never render an anonymous settings page.
  expired=true;await page.reload();await page.waitForURL('**/sign-in?*');await page.locator('[name=username]').waitFor();record('Expired session redirects to sign-in');expired=false;
  await context.clearCookies();await page.goto('http://qx.local/account/security');await page.waitForURL('**/sign-in?*');await page.locator('[name=username]').waitFor();record('Anonymous direct route denied');

@@ -1,0 +1,37 @@
+<main>
+  <div class="section-heading">
+    <h1 data-en="Email notifications">邮件通知</h1>
+    <span class="badge" id="status" data-en="Loading…">正在加载…</span>
+  </div>
+  <form id="email-form" autocomplete="off">
+    <fieldset id="fields" disabled>
+      <label id="channel-field" hidden><span data-en="Email channel">邮件渠道</span><select id="channel"></select></label>
+      <div class="options">
+        <label class="toggle"><input type="checkbox" name="enabled" role="switch"><span data-en="Enable email">启用邮件通知</span></label>
+        <label class="toggle"><input type="checkbox" name="pay_success" checked><span data-en="Payment received">收款成功</span></label>
+      </div>
+      <h2 data-en="Delivery">收发邮箱</h2>
+      <div class="grid">
+        <label><span data-en="From">发件邮箱</span><input type="email" required name="from" maxlength="254" placeholder="sender@example.com" autocomplete="off"></label>
+        <label><span data-en="To">收件邮箱</span><input type="email" required multiple name="to" maxlength="900" placeholder="admin@example.com" autocomplete="off"></label>
+      </div>
+      <p class="muted" data-en="Separate up to 10 recipients with commas.">多个收件邮箱用英文逗号分隔，最多 10 个。</p>
+      <h2 data-en="SMTP server">发信服务器</h2>
+      <div class="grid server">
+        <label><span data-en="SMTP host">SMTP 服务器</span><input name="smtp_host" required maxlength="253" placeholder="smtp.example.com" autocapitalize="none" spellcheck="false"></label>
+        <label><span data-en="Encryption">加密方式</span><select name="security"><option value="tls">TLS</option><option value="starttls">STARTTLS</option></select></label>
+        <label><span data-en="Port">端口</span><input name="smtp_port" type="number" inputmode="numeric" required min="1" max="65535" value="465"></label>
+      </div>
+      <div class="grid">
+        <label><span data-en="SMTP username">发件账号</span><input name="username" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="默认使用发件邮箱"></label>
+        <label><span data-en="App password">SMTP 授权码</span><input name="password" type="password" required maxlength="512" autocomplete="new-password"></label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary" id="save" data-en="Save settings">保存设置</button>
+        <button type="button" id="test" disabled data-en="Send test email">发送测试邮件</button>
+      </div>
+    </fieldset>
+  </form>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <p class="muted"><span data-en="To receive email only, turn off payment notifications in ">只想收邮件？请关闭</span><a href="/settings/telegram" data-en="Telegram settings">Telegram 设置</a><span data-en=".">中的收款通知。</span></p>
+</main>

@@ -139,6 +139,24 @@ func aead(create bool) (cipher.AEAD, error) {
 }
 
 func Seal(userID uint64, secret string) (string, error) {
+	return seal([]byte(fmt.Sprintf("USDT-QX/admin/%d/mfa", userID)), secret)
+}
+
+func Open(userID uint64, encrypted string) (string, error) {
+	return open([]byte(fmt.Sprintf("USDT-QX/admin/%d/mfa", userID)), encrypted)
+}
+
+// Bind notification credentials to their destination, in a separate domain
+// from TOTP secrets even though both use the installation key.
+func SealNotificationSecret(destination, secret string) (string, error) {
+	return seal([]byte("USDT-QX/notification/"+destination), secret)
+}
+
+func OpenNotificationSecret(destination, encrypted string) (string, error) {
+	return open([]byte("USDT-QX/notification/"+destination), encrypted)
+}
+
+func seal(scope []byte, secret string) (string, error) {
 	a, err := aead(true)
 	if err != nil {
 		return "", err
@@ -147,11 +165,11 @@ func Seal(userID uint64, secret string) (string, error) {
 	if _, err = rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := a.Seal(nonce, nonce, []byte(secret), []byte(fmt.Sprintf("USDT-QX/admin/%d/mfa", userID)))
+	sealed := a.Seal(nonce, nonce, []byte(secret), scope)
 	return base64.RawStdEncoding.EncodeToString(sealed), nil
 }
 
-func Open(userID uint64, encrypted string) (string, error) {
+func open(scope []byte, encrypted string) (string, error) {
 	a, err := aead(false)
 	if err != nil {
 		return "", err
@@ -160,6 +178,6 @@ func Open(userID uint64, encrypted string) (string, error) {
 	if err != nil || len(b) < a.NonceSize() {
 		return "", errors.New("invalid encrypted MFA secret")
 	}
-	plain, err := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], []byte(fmt.Sprintf("USDT-QX/admin/%d/mfa", userID)))
+	plain, err := a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], scope)
 	return string(plain), err
 }
