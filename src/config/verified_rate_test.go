@@ -36,7 +36,6 @@ func setupVerified(t *testing.T) *verifiedFixture {
 	f.cfg.CoinGeckoAPIKey = "test-cg-key"
 	f.cfg.MinPrice = 5
 	f.cfg.MaxPrice = 9
-	f.cfg.ReferencePrice = 7
 	oldGetter, oldNow := SettingsGetString, rateNow
 	oldLoad, oldSave, oldAlert := VerifiedRateLoad, VerifiedRateSave, VerifiedRateAlert
 	SettingsGetString = func(key string) string {
@@ -167,7 +166,6 @@ func TestVerifiedColdOutageAndUnsupportedPairsDoNotFallback(t *testing.T) {
 	f.cfg.Currency = "usd"
 	f.cfg.MinPrice = .9
 	f.cfg.MaxPrice = 1.1
-	f.cfg.ReferencePrice = 1
 	if GetRateForCoin("usdt", "usd") != 0 {
 		t.Fatal("configured USD outage silently used 1:1")
 	}
@@ -178,7 +176,7 @@ func TestVerifiedAnomaliesPauseEvenFreshCache(t *testing.T) {
 		mutate func(*verifiedFixture)
 	}{
 		{"conflict", func(f *verifiedFixture) { f.check = 7.1 }},
-		{"both jump", func(f *verifiedFixture) { f.primary = 8; f.check = 8 }},
+		{"both below minimum", func(f *verifiedFixture) { f.primary = 4.99; f.check = 4.99 }},
 		{"tenfold", func(f *verifiedFixture) { f.primary = 70; f.check = 70 }},
 		{"extreme finite", func(f *verifiedFixture) { f.primary = 1e308; f.check = 7 }},
 		{"zero", func(f *verifiedFixture) { f.primary = 0 }},
@@ -204,7 +202,7 @@ func TestVerifiedAnomaliesPauseEvenFreshCache(t *testing.T) {
 			}
 			accepted := f.stored.Primary
 			test.mutate(f)
-			result := RefreshVerifiedRate()
+			result := RefreshVerifiedRate(true)
 			if result.Usable || !result.State.Paused {
 				t.Fatalf("anomaly did not pause: %+v", result.State)
 			}
@@ -226,7 +224,7 @@ func TestVerifiedRecoveryDoesNotRenewSourceAge(t *testing.T) {
 	GetRateForCoin("usdt", "cny")
 	expiry := f.stored.ExpiresAt
 	f.check = 7.1
-	RefreshVerifiedRate()
+	RefreshVerifiedRate(true)
 	f.check = 7.01
 	f.now = f.now.Add(61 * time.Second)
 	if GetRateForCoin("usdt", "cny") == 0 {
@@ -236,6 +234,59 @@ func TestVerifiedRecoveryDoesNotRenewSourceAge(t *testing.T) {
 		t.Fatal("same quote received a renewed lifetime")
 	}
 }
+func TestVerifiedAcceptsAgreedPriceMovesWithinConfiguredBounds(t *testing.T) {
+	f := setupVerified(t)
+	current := SettingsGetString
+	SettingsGetString = func(key string) string {
+		raw := current(key)
+		if key == VerifiedRateSettingKey {
+			return strings.TrimSuffix(raw, "}") + `,"reference_price":7,"max_jump_percent":2}`
+		}
+		return raw
+	}
+	f.cfg.MinPrice, f.cfg.MaxPrice = 6, 10
+	if got := GetRateForCoin("usdt", "cny"); got != 1.0/7 {
+		t.Fatal("old policy could not be loaded")
+	}
+	f.now = f.now.Add(5 * time.Minute)
+	f.quoteTime = f.now
+	f.primary, f.check = 7.5, 7.51
+	if got := GetRateForCoin("usdt", "cny"); got != 1.0/7.5 {
+		t.Fatalf("rejected agreeing quotes within configured bounds: %g", got)
+	}
+	f.primary, f.check = 10.01, 10.01
+	if state := RefreshVerifiedRate(true); state.Usable || state.State.FailureKind != "price_range" {
+		t.Fatal("both quotes outside the price range were not rejected")
+	}
+}
+
+func TestAutomaticVerificationSharesQuoteAndRespectsFailureRetry(t *testing.T) {
+	f := setupVerified(t)
+	f.cfg.FallbackEnabled, f.cfg.FallbackPrice = true, 6.9
+	first := RefreshVerifiedRate(false)
+	if !first.Usable || first.NextCheckAt == nil || !first.NextCheckAt.Equal(f.now.Add(5*time.Minute)) {
+		t.Fatal("missing automatic quote or next scheduled check")
+	}
+	f.now = f.now.Add(4 * time.Minute)
+	if got := RefreshVerifiedRate(false); !got.Usable || f.calls.Load() != 2 {
+		t.Fatal("automatic check did not reuse the current quote")
+	}
+	f.now = f.now.Add(time.Minute)
+	f.check = 7.2
+	f.quoteTime = f.now
+	if got := RefreshVerifiedRate(false); got.Usable || !got.FallbackAvailable || got.NextCheckAt == nil || !got.NextCheckAt.Equal(f.now.Add(time.Minute)) {
+		t.Fatal("a failed check did not schedule a bounded retry")
+	}
+	RefreshVerifiedRate(false)
+	if f.calls.Load() != 4 {
+		t.Fatal("another admin check bypassed the retry delay")
+	}
+	f.check = 7.01
+	if rate := GetRateForCoin("usdt", "cny"); rate != 1.0/7 {
+		t.Fatal("the next payment did not retry the automatic price")
+	}
+}
+
 func TestVerifiedPolicyChangesAndWriteFailuresFailClosed(t *testing.T) {
 	f := setupVerified(t)
 	GetRateForCoin("usdt", "cny")
@@ -268,7 +319,7 @@ func TestVerifiedTimestampSkewAndBackwardCheck(t *testing.T) {
 }
 func TestVerifiedRejectsInvalidPolicies(t *testing.T) {
 	f := setupVerified(t)
-	for _, change := range []func(*VerifiedRateConfig){func(c *VerifiedRateConfig) { c.CMCAPIKey = "" }, func(c *VerifiedRateConfig) { c.MaxAgeSeconds = 99999 }, func(c *VerifiedRateConfig) { c.MaxSpreadPercent = 0 }, func(c *VerifiedRateConfig) { c.ReferencePrice = 0 }, func(c *VerifiedRateConfig) { c.MinPrice = 10 }, func(c *VerifiedRateConfig) { c.CoinGeckoAPIKey = "header\ninjection" }} {
+	for _, change := range []func(*VerifiedRateConfig){func(c *VerifiedRateConfig) { c.CMCAPIKey = "" }, func(c *VerifiedRateConfig) { c.MaxAgeSeconds = 99999 }, func(c *VerifiedRateConfig) { c.MaxSpreadPercent = 0 }, func(c *VerifiedRateConfig) { c.MinPrice = 10 }, func(c *VerifiedRateConfig) { c.CoinGeckoAPIKey = "header\ninjection" }} {
 		c := f.cfg
 		change(&c)
 		if ValidateVerifiedRateConfig(c) == nil {
@@ -326,7 +377,6 @@ func TestVerifiedRejectsRedirectWithoutLeakingKeys(t *testing.T) {
 func TestVerifiedUSDUsesBothProvidersAndLegacyRefreshSelectsConfiguredBase(t *testing.T) {
 	f := setupVerified(t)
 	f.cfg.Currency = "usd"
-	f.cfg.ReferencePrice = 1
 	f.cfg.MinPrice = .9
 	f.cfg.MaxPrice = 1.1
 	f.primary = .999

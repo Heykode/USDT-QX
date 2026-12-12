@@ -4,7 +4,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const output = process.env.QX_UI_OUTPUT || require('node:os').tmpdir() + '/usdt-qx-navigation';
 const source = path.resolve(__dirname, '../src/www');
-const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,max_price:0,reference_price:0,max_spread_percent:1,max_jump_percent:2,refresh_seconds:300,max_age_seconds:600,max_time_skew_seconds:180,fallback_enabled:false,fallback_price:7,fallback_expires_at:''};
+const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,max_price:0,max_spread_percent:1,refresh_seconds:300,max_age_seconds:600,max_time_skew_seconds:180,fallback_enabled:false,fallback_price:7,fallback_expires_at:''};
 (async()=>{
  await fs.mkdir(output, {recursive:true});
  const browser = await chromium.launch({headless:true,executablePath:process.env.CHROME_PATH});
@@ -50,7 +50,7 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
    const json=data=>route.fulfill({contentType:'application/json',body:JSON.stringify({status_code:200,message:'success',data})});
    if(expired)return route.fulfill({status:401,contentType:'application/json',body:'{}'});
    if(method!=='GET'){
-    mutations.push({path:u.pathname,body:route.request().postDataJSON(),authorization:route.request().headers().authorization});
+    mutations.push({path:u.pathname,query:u.search,body:route.request().postDataJSON(),authorization:route.request().headers().authorization});
     if(delayedWrite===u.pathname)await new Promise(resolve=>{releaseWrite=resolve;});
     if(failSave)return route.fulfill({status:500,contentType:'application/json',body:'{}'});
     if(u.pathname===channels || u.pathname===channels+'/51'){
@@ -118,8 +118,9 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  assert.equal(await page.locator('a[href="/settings/verified-rates"]').count(),0);
  assert.equal(await page.locator('input[name=apiUrl]').count(),0);
  await rates.locator('[name=enabled]').check();await rates.locator('[name=source_profile]').selectOption('free');
- await rates.locator('[name=currency]').selectOption('usd');assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'');assert.equal(await rates.locator('[name=reference_price]').inputValue(),'');
- await rates.locator('[name=currency]').selectOption('cny');await rates.locator('[name=fallback_price]').fill('7');await rates.locator('[name=enabled]').uncheck();
+ assert.ok(await rates.locator('[name=fallback_price]').isHidden());
+ await rates.locator('[name=currency]').selectOption('usd');assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'');assert.equal(await rates.locator('[name=min_price]').inputValue(),'');
+ await rates.locator('[name=currency]').selectOption('cny');await rates.locator('[name=enabled]').uncheck();await rates.locator('[name=fallback_price]').fill('7');
  await rates.locator('[name=amount_precision]').fill('4');await rates.getByRole('button',{name:'保存金额精度'}).click();await rates.getByText('金额精度已保存。').waitFor();assert.deepEqual(mutations.at(-1).body.items.map(x=>x.key),['system.amount_precision']);
  record('One payment page: fixed price, no legacy form, precision saves separately');
  await goSecurity();await sec.getByText('已启用两步验证',{exact:true}).waitFor();
@@ -192,13 +193,15 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await page.screenshot({path:output+'/rates-mobile-en.png',fullPage:true});record('English page and mobile menu');
  // A missing provider must not look like a zero spread or show an older price as its new quote.
  const rateStatus = fixtures['/admin/api/v1/settings/rate/verified'];
- Object.assign(config,{enabled:true,fallback_enabled:true,min_price:6,max_price:8,reference_price:7});
+ Object.assign(config,{enabled:true,fallback_enabled:true,min_price:6,max_price:8});
  Object.assign(rateStatus, {mode:'auto',usable:false,usable_price:0,cmc_key_configured:true,coingecko_key_configured:true,fallback_available:true, state:{
   observed_primary:{price:7.12}, observed_check:{price:0}, spread_percent:0,
   primary:{price:7.10}, check:{price:7.11}, last_error:'CoinGecko: provider HTTP 429'
  }});
  await page.reload();await loaded();
- await rates.getByText('Automatic unavailable · fallback available',{exact:true}).waitFor();
+ await rates.getByText('Fixed fallback available for new orders',{exact:true}).waitFor();
+ assert.ok(await rates.locator('#reason').isHidden());
+ await rates.locator('#quote-toggle').click();
  assert.equal(await rates.locator('#primary').textContent(),'7.12 CNY');
  assert.equal(await rates.locator('#check').textContent(),'—');
  assert.equal(await rates.locator('#spread').textContent(),'—');
@@ -208,12 +211,24 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  await rates.locator('[name=source_profile]').selectOption('free');
  assert.equal(await rates.locator('[name=cmc_api_key]').isHidden(),true);
  assert.equal(await rates.locator('[name=max_time_skew_seconds]').isHidden(),true);
- await rates.locator('[name=min_price]').fill('6');await rates.locator('[name=max_price]').fill('8');await rates.locator('[name=reference_price]').fill('7');
+ await rates.locator('[name=min_price]').fill('6');await rates.locator('[name=max_price]').fill('8');
  await rates.getByRole('button',{name:'Save settings'}).click();await rates.getByText('Settings saved.',{exact:true}).waitFor();
  assert.equal(mutations.at(-1).body.source_profile,'free');
  assert.equal(Object.hasOwn(mutations.at(-1).body,'cmc_api_key'),false);
  assert.equal(await rates.locator('#trusted').textContent(),'');assert.equal(await rates.locator('#effective').textContent(),'');
  record('Switching to the free profile does not show old keyed quotes or send credentials');
+ // A hidden fallback field must not clear or replace its saved price.
+ await rates.locator('[name=fallback_price]').fill('7.25');
+ await rates.locator('[name=fallback_enabled]').uncheck();
+ assert.ok(await rates.locator('[name=fallback_price]').isHidden());
+ assert.ok(await rates.locator('[name=fallback_expires_at]').isHidden());
+ await rates.getByRole('button',{name:'Save settings'}).click();await rates.getByText('Settings saved.',{exact:true}).waitFor();
+ assert.equal(mutations.at(-1).body.fallback_enabled,false);
+ assert.equal(Object.hasOwn(mutations.at(-1).body,'fallback_price'),false);
+ await rates.locator('[name=fallback_enabled]').check();
+ assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'7');
+ assert.ok(await rates.locator('[name=fallback_expires_at]').isVisible());
+ record('Fallback fields appear only when used and hidden fields preserve saved pricing');
  // Exercise the responsive editor with an actual pair of observed quotes and a saved status.
  const iso=offset=>new Date(Date.now()+offset).toISOString();
  const pair=(price,time)=>({currency:'cny',price,quoted_at:time});
@@ -251,19 +266,47 @@ const config = {enabled:false,currency:'cny',coingecko_plan:'pro',min_price:0,ma
  record('Tablet menu opens EPay, OkPay and USDT pricing in place');
  await resize(320,760);await rates.locator('#timing summary').focus();await page.keyboard.press('Enter');assert.ok(await rates.locator('[name=refresh_seconds]').isVisible());await fit();
  await rates.locator('[name=refresh_seconds]').fill('620');await rates.evaluate(el=>el.shadowRoot.querySelector('#timing').open=false);await rates.getByRole('button',{name:'Save settings'}).click();assert.equal(await rates.locator('#timing').getAttribute('open'),'');
- await context.addCookies([{name:'PARAGLIDE_LOCALE',value:'zh-CN',url:'http://qx.local'}]);await page.reload();await loaded();await rates.locator('#effective').getByText('1 USDT = 7.01 CNY').waitFor();
+ await context.addCookies([{name:'PARAGLIDE_LOCALE',value:'zh-CN',url:'http://qx.local'}]);await page.reload();await loaded();await rates.locator('#effective').getByText('1 USDT = 7.01元').waitFor();
  await resize(1440,1050);await openMenu('系统配置');assert.equal(await rates.locator('#quote-toggle').getAttribute('aria-expanded'),'false');await rates.locator('#quote-toggle').focus();await page.keyboard.press('Space');assert.ok(await rates.locator('#primary').isVisible());await rates.locator('#quote-toggle').click();await page.screenshot({path:output+'/auto-desktop-zh.png'});await resize(390,844);await page.screenshot({path:output+'/auto-mobile-zh.png'});
  await page.locator('header button').filter({has:page.locator('.lucide-sun')}).click();await page.getByRole('menuitem',{name:/深色/}).click();await page.waitForFunction(()=>document.querySelector('[data-qx-page]')?.dataset.qxMode==='dark');
  await page.getByRole('menu').waitFor({state:'detached'});await page.screenshot({path:output+'/auto-mobile-dark.png'});await fit();
  record('Auto editor fits 320–1440px, timing fields accessible by keyboard, validation opens hidden invalid input, dark mobile layout');
- // Prices are time-bounded, including when a tab stays open with unsaved edits.
- rateStatus.as_of=iso(0);rateStatus.state.expires_at=iso(1500);await page.reload();await loaded();await rates.getByText('1 USDT = 7.01 CNY',{exact:true}).waitFor();
+ // At the scheduled time the page checks the saved policy without losing a draft.
+ await page.clock.install();
+ rateStatus.as_of=iso(0);rateStatus.next_check_at=iso(60000);
+ await page.reload();await loaded();await rates.getByText('1 USDT = 7.01元',{exact:true}).waitFor();
+ assert.ok(await rates.locator('#status').isHidden());
+ assert.match(await rates.locator('#countdown').textContent(),/^下次核验 \d+:\d{2}$/);
+ await rates.locator('[name=fallback_price]').fill('6.99');
+ Object.assign(rateStatus,{as_of:iso(0),next_check_at:iso(60000),usable_price:7.03});
+ rateStatus.state.last_error='CoinXview: provider HTTP 429';
+ await page.clock.fastForward(60000);
+ await rates.getByText('1 USDT = 7.03元',{exact:true}).waitFor();
+ assert.equal(mutations.at(-1).query,'?if_due=true');
+ assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'6.99');
+ assert.match(await rates.locator('#status').textContent(),/^暂用上次核验价，有效至 \d{2}:\d{2}:\d{2}$/);
+ assert.ok(await rates.locator('#reason').isHidden());
+ await rates.locator('#quote-toggle').click();
+ await rates.getByText('CoinXview：请求过于频繁（429）。',{exact:true}).waitFor();
+ // An expiring quote also updates its display before a later scheduled check.
+ rateStatus.state.last_error='';
+ rateStatus.state.expires_at=iso(15000);
+ rateStatus.usable_price=7.01;
+ await page.reload();await loaded();await rates.getByText('1 USDT = 7.01元',{exact:true}).waitFor();
  await rates.locator('[name=fallback_price]').fill('6.99');
  Object.assign(rateStatus,{usable:false,usable_price:0,fallback_available:true});rateStatus.state.paused=true;rateStatus.state.last_error='provider prices disagree';
- await rates.getByText('可用兜底价：1 USDT = 6.96 CNY',{exact:true}).waitFor();assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'6.99');await rates.getByText('两份报价的价差超过了设定上限。').waitFor();
- rateStatus.fallback_available=false;await page.reload();await loaded();await rates.getByText('自动报价已暂停',{exact:true}).waitFor();assert.equal(await rates.locator('#effective').textContent(),'');assert.match(await rates.locator('#trusted').textContent(),/7.01 CNY/);
- Object.assign(rateStatus,{mode:'auto',usable:false,state:{},error:'set a positive price range and a reference within that range'});await page.reload();await loaded();await rates.getByText('请设置参考价、最低价和最高价后保存。').waitFor();assert.equal(await rates.locator('#effective').textContent(),'');
- record('Expiry re-reads saved status without changing a draft; conflict, fallback and migration never advertise old prices');
+ const beforeExpiry=mutations.length;
+ await page.clock.fastForward(16000);
+ await rates.getByText('兜底价：1 USDT = 6.96元',{exact:true}).waitFor();
+ assert.equal(await rates.locator('#status').textContent(),'新订单可用固定兜底价');
+ assert.equal(await rates.locator('[name=fallback_price]').inputValue(),'6.99');
+ assert.ok(await rates.locator('#reason').isHidden());
+ await rates.locator('#quote-toggle').click();
+ await rates.getByText('两份报价的价差超过了设定上限。').waitFor();
+ assert.equal(mutations.length,beforeExpiry);
+ rateStatus.fallback_available=false;await page.reload();await loaded();await rates.getByText('暂时无法创建新的 USDT 订单',{exact:true}).waitFor();assert.equal(await rates.locator('#effective').textContent(),'');assert.match(await rates.locator('#trusted').textContent(),/7.01元/);
+ Object.assign(rateStatus,{mode:'auto',usable:false,state:{},next_check_at:null,error:'set a positive price range with the minimum below the maximum'});await page.reload();await loaded();await rates.getByText('请设置有效的最低价和最高价。').waitFor();assert.equal(await rates.locator('#effective').textContent(),'');
+ record('Countdown automatically verifies saved policy, localizes failures and preserves a draft on refresh and expiry');
  // Only the in-memory API receives these inputs; no outbound email or SMTP connections.
  const mail=page.locator('[data-qx-page="qx-email"]');
  const input=name=>mail.locator(`[name="${name}"]`);

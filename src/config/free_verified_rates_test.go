@@ -158,7 +158,7 @@ func TestFreeRateOutageDoesNotExtendValidity(t *testing.T) {
 func TestFreeRateUSDUsesMarketWithoutFiatFeed(t *testing.T) {
 	f := setupFree(t)
 	f.cfg.Currency = "usd"
-	f.cfg.MinPrice, f.cfg.MaxPrice, f.cfg.ReferencePrice = .95, 1.05, 1
+	f.cfg.MinPrice, f.cfg.MaxPrice = .95, 1.05
 	f.daily, f.marketUSD = .999, 1.001
 	if GetRateForCoin("usdt", "usd") != 1/f.daily || f.fxCalls.Load() != 0 {
 		t.Fatal("USD quote used fixed peg or unnecessary CNY feed")

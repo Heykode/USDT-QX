@@ -25,9 +25,7 @@ type VerifiedRateConfig struct {
 	CoinGeckoPlan      string  `json:"coingecko_plan"`
 	MinPrice           float64 `json:"min_price"`
 	MaxPrice           float64 `json:"max_price"`
-	ReferencePrice     float64 `json:"reference_price"`
 	MaxSpreadPercent   float64 `json:"max_spread_percent"`
-	MaxJumpPercent     float64 `json:"max_jump_percent"`
 	RefreshSeconds     int     `json:"refresh_seconds"`
 	MaxAgeSeconds      int     `json:"max_age_seconds"`
 	MaxTimeSkewSeconds int     `json:"max_time_skew_seconds"`
@@ -37,7 +35,7 @@ type VerifiedRateConfig struct {
 }
 
 func DefaultVerifiedRateConfig() VerifiedRateConfig {
-	return VerifiedRateConfig{Currency: "cny", CoinGeckoPlan: "pro", MaxSpreadPercent: 1, MaxJumpPercent: 2, RefreshSeconds: 300, MaxAgeSeconds: 600, MaxTimeSkewSeconds: 180}
+	return VerifiedRateConfig{Currency: "cny", CoinGeckoPlan: "pro", MaxSpreadPercent: 1, RefreshSeconds: 300, MaxAgeSeconds: 600, MaxTimeSkewSeconds: 180}
 }
 
 func ParseVerifiedRateConfig(raw string) (VerifiedRateConfig, error) {
@@ -48,15 +46,28 @@ func ParseVerifiedRateConfig(raw string) (VerifiedRateConfig, error) {
 	if strings.TrimSpace(raw) == "null" {
 		return cfg, fmt.Errorf("invalid verified rate configuration")
 	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("invalid verified rate configuration")
-	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return cfg, fmt.Errorf("invalid verified rate configuration")
+	if err := DecodeVerifiedRateConfig(strings.NewReader(raw), &cfg); err != nil {
+		return cfg, err
 	}
 	return cfg, ValidateVerifiedRateConfig(cfg)
+}
+
+func DecodeVerifiedRateConfig(r io.Reader, cfg *VerifiedRateConfig) error {
+	// Read pre-upgrade policies without reapplying the retired price checks.
+	input := struct {
+		*VerifiedRateConfig
+		ReferencePrice json.RawMessage `json:"reference_price"`
+		MaxJumpPercent json.RawMessage `json:"max_jump_percent"`
+	}{VerifiedRateConfig: cfg}
+	d := json.NewDecoder(r)
+	d.DisallowUnknownFields()
+	if err := d.Decode(&input); err != nil {
+		return fmt.Errorf("invalid verified rate configuration")
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("invalid verified rate configuration")
+	}
+	return nil
 }
 
 func ValidateVerifiedRateConfig(c VerifiedRateConfig) error {
@@ -85,8 +96,8 @@ func ValidateVerifiedRateConfig(c VerifiedRateConfig) error {
 			return fmt.Errorf("invalid API key format")
 		}
 	}
-	if !positiveFinite(c.MaxSpreadPercent) || c.MaxSpreadPercent > 5 || !positiveFinite(c.MaxJumpPercent) || c.MaxJumpPercent > 10 {
-		return fmt.Errorf("spread must be >0 and <=5 percent; jump must be >0 and <=10 percent")
+	if !positiveFinite(c.MaxSpreadPercent) || c.MaxSpreadPercent > 5 {
+		return fmt.Errorf("spread must be >0 and <=5 percent")
 	}
 	if c.RefreshSeconds < 60 || c.RefreshSeconds > 600 || c.MaxAgeSeconds < c.RefreshSeconds || c.MaxAgeSeconds > 1800 || (c.SourceProfile != freeRateProfile && (c.MaxTimeSkewSeconds < 1 || c.MaxTimeSkewSeconds > c.MaxAgeSeconds)) {
 		return fmt.Errorf("invalid refresh, maximum age or time skew (seconds)")
@@ -97,8 +108,8 @@ func ValidateVerifiedRateConfig(c VerifiedRateConfig) error {
 	if c.SourceProfile != freeRateProfile && (c.CMCAPIKey == "" || c.CoinGeckoAPIKey == "") {
 		return fmt.Errorf("both provider API keys are required")
 	}
-	if !positiveFinite(c.MinPrice) || !positiveFinite(c.MaxPrice) || !positiveFinite(c.ReferencePrice) || c.MinPrice >= c.MaxPrice || c.ReferencePrice < c.MinPrice || c.ReferencePrice > c.MaxPrice {
-		return fmt.Errorf("set a positive price range and a reference within that range")
+	if !positiveFinite(c.MinPrice) || !positiveFinite(c.MaxPrice) || c.MinPrice >= c.MaxPrice {
+		return fmt.Errorf("set a positive price range with the minimum below the maximum")
 	}
 	return nil
 }
@@ -198,7 +209,7 @@ func verifiedPaymentRate(coin, base string, cfg VerifiedRateConfig) (float64, st
 	} // never fall back to unverified pairs (including USD 1:1)
 	// Keyed fallback preserves its original forced refresh. Free sources reuse
 	// healthy quotes on their own schedules; a previous fallback never sticks.
-	state, err := refreshVerifiedRate(cfg, cfg.FallbackEnabled && cfg.SourceProfile != freeRateProfile)
+	state, err := refreshVerifiedRate(cfg, false, true)
 	if err != nil || GetRateMode() != RateModeAuto {
 		return 0, ""
 	}
@@ -253,10 +264,26 @@ func fixedFallbackRate(s VerifiedRateState, cfg VerifiedRateConfig, now time.Tim
 	return 1 / cfg.FallbackPrice, string(raw)
 }
 
+const verifiedRateRetryDelay = time.Minute
+
+func nextVerifiedCheck(cfg VerifiedRateConfig, state VerifiedRateState, now time.Time) time.Time {
+	if state.LastAttemptAt.IsZero() || state.LastAttemptAt.After(now) {
+		return now
+	}
+	if state.FailureKind != "" {
+		return state.LastAttemptAt.Add(verifiedRateRetryDelay)
+	}
+	next := state.LastAttemptAt.Add(time.Duration(cfg.RefreshSeconds) * time.Second)
+	if state.ExpiresAt.Before(next) {
+		return state.ExpiresAt
+	}
+	return next
+}
+
 // Serialized refreshes avoid publishing out of order and collapse concurrent
 // order requests. Refresh is synchronous when due: detected anomalies cannot
 // leak through a stale-while-revalidate return path.
-func refreshVerifiedRate(cfg VerifiedRateConfig, force bool) (VerifiedRateState, error) {
+func refreshVerifiedRate(cfg VerifiedRateConfig, force, forPayment bool) (VerifiedRateState, error) {
 	startedAt := rateNow()
 	verifiedRateMu.Lock()
 	defer verifiedRateMu.Unlock()
@@ -281,18 +308,12 @@ func refreshVerifiedRate(cfg VerifiedRateConfig, force bool) (VerifiedRateState,
 		return state, fmt.Errorf("verified rate configuration changed")
 	}
 	now := rateNow()
-	if force && state.LastAttemptAt.After(startedAt) && state.FailureKind != "storage" {
+	force = force || (forPayment && cfg.FallbackEnabled && cfg.SourceProfile != freeRateProfile)
+	retryFallback := forPayment && cfg.SourceProfile == freeRateProfile && cfg.FallbackEnabled && state.FailureKind != "" && (state.Paused || !now.Before(state.ExpiresAt))
+	if (force || retryFallback) && state.LastAttemptAt.After(startedAt) && state.FailureKind != "storage" {
 		return state, nil
 	}
-	interval := time.Duration(cfg.RefreshSeconds) * time.Second
-	if state.FailureKind != "" {
-		interval = 60 * time.Second
-	}
-	retryFallback := cfg.SourceProfile == freeRateProfile && cfg.FallbackEnabled && state.FailureKind != "" && (state.Paused || !now.Before(state.ExpiresAt))
-	if retryFallback && state.LastAttemptAt.After(startedAt) && state.FailureKind != "storage" {
-		return state, nil
-	}
-	if !force && !retryFallback && !state.LastAttemptAt.IsZero() && !state.LastAttemptAt.After(now) && now.Before(state.LastAttemptAt.Add(interval)) && (state.FailureKind != "" || now.Before(state.ExpiresAt)) {
+	if !force && !retryFallback && now.Before(nextVerifiedCheck(cfg, state, now)) {
 		return state, nil
 	}
 
@@ -368,8 +389,6 @@ func priceSpread(a, b float64) float64 {
 	}
 	return spread
 }
-func relativeChange(a, b float64) float64 { return math.Abs(a-b) / b * 100 }
-
 func validateVerifiedQuotes(p, q ProviderQuote, previous VerifiedRateState, c VerifiedRateConfig, now time.Time) *quoteFailure {
 	for _, v := range []ProviderQuote{p, q} {
 		if failure := validateProviderQuote(v, c, now); failure != nil {
@@ -393,9 +412,6 @@ func validateVerifiedQuotes(p, q ProviderQuote, previous VerifiedRateState, c Ve
 		if q.FX != nil && previous.Check.FX != nil && q.FX.UpdatedAt.Before(previous.Check.FX.UpdatedAt) {
 			return badQuote("FX timestamp moved backwards")
 		}
-		if relativeChange(p.Price, previous.Primary.Price) > c.MaxJumpPercent || relativeChange(q.Price, previous.Check.Price) > c.MaxJumpPercent {
-			return &quoteFailure{"price_jump", "price moved too far from last accepted quote"}
-		}
 	}
 	return nil
 }
@@ -406,8 +422,9 @@ func verifiedStateUsable(s VerifiedRateState, c VerifiedRateConfig, now time.Tim
 }
 
 type VerifiedRateStatus struct {
-	AsOf        time.Time `json:"as_of"`
-	UsablePrice float64   `json:"usable_price,omitempty"` // billing currency per USDT; never an unverified fallback
+	AsOf        time.Time  `json:"as_of"`
+	NextCheckAt *time.Time `json:"next_check_at,omitempty"`
+	UsablePrice float64    `json:"usable_price,omitempty"` // billing currency per USDT; never an unverified fallback
 
 	Config                 VerifiedRateConfig `json:"config"`
 	Mode                   string             `json:"mode"`
@@ -444,6 +461,8 @@ func GetVerifiedRateStatus() VerifiedRateStatus {
 		s, _, e := VerifiedRateLoad(cfg.Currency)
 		if e != nil {
 			result.Error = "cannot load verified quote state"
+			result.AsOf = rateNow().UTC()
+			result.NextCheckAt = timePointer(result.AsOf.Add(verifiedRateRetryDelay))
 			return result
 		}
 		result.State = s
@@ -452,6 +471,11 @@ func GetVerifiedRateStatus() VerifiedRateStatus {
 		result.State = VerifiedRateState{Base: cfg.Currency}
 	}
 	result.AsOf = rateNow().UTC()
+	next := nextVerifiedCheck(cfg, result.State, result.AsOf)
+	if next.Before(result.AsOf) {
+		next = result.AsOf
+	}
+	result.NextCheckAt = timePointer(next)
 	result.Usable = verifiedStateUsable(result.State, cfg, result.AsOf)
 	if result.Usable {
 		result.UsablePrice = settlementPrice(result.State, cfg)
@@ -461,10 +485,10 @@ func GetVerifiedRateStatus() VerifiedRateStatus {
 	return result
 }
 
-func RefreshVerifiedRate() VerifiedRateStatus {
+func RefreshVerifiedRate(force bool) VerifiedRateStatus {
 	cfg, err := GetVerifiedRateConfig()
 	if err == nil && cfg.Enabled {
-		_, err = refreshVerifiedRate(cfg, true)
+		_, err = refreshVerifiedRate(cfg, force, false)
 	}
 	result := GetVerifiedRateStatus()
 	if err != nil {
@@ -487,9 +511,6 @@ func validateProviderQuote(v ProviderQuote, c VerifiedRateConfig, now time.Time)
 	}
 	if v.Price < c.MinPrice || v.Price > c.MaxPrice {
 		return &quoteFailure{"price_range", v.Provider + ": price outside administrator limits"}
-	}
-	if relativeChange(v.Price, c.ReferencePrice) > c.MaxJumpPercent {
-		return &quoteFailure{"price_jump", v.Provider + ": price differs too far from administrator reference"}
 	}
 	return nil
 }
@@ -516,7 +537,7 @@ func refreshVerifiedRateBase(base string, cfg VerifiedRateConfig, force bool) Ra
 	if base != cfg.Currency {
 		return RateRefreshResult{Base: base, SourceURL: verifiedSourceName(cfg), Error: "unsupported verified billing currency"}
 	}
-	state, err := refreshVerifiedRate(cfg, force)
+	state, err := refreshVerifiedRate(cfg, force, false)
 	usable := err == nil && verifiedStateUsable(state, cfg, rateNow())
 	result := RateRefreshResult{Base: base, SourceURL: verifiedSourceName(cfg), OK: usable && state.LastError == "", Error: state.LastError}
 	if err != nil {

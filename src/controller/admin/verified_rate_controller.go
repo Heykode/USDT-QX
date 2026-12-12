@@ -55,13 +55,11 @@ func (c *BaseAdminController) SaveVerifiedRateConfig(ctx echo.Context) error {
 		return c.FailJson(ctx, constant.SettingItemErr)
 	}
 	if unit.Currency != previous.Currency {
-		next.FallbackPrice, next.ReferencePrice, next.MinPrice, next.MaxPrice = 0, 0, 0, 0
+		next.FallbackPrice, next.MinPrice, next.MaxPrice = 0, 0, 0
 		next.FallbackEnabled = false
 		next.FallbackExpiresAt = ""
 	}
-	decoder := json.NewDecoder(bytes.NewReader(rawBody))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&next) != nil {
+	if config.DecodeVerifiedRateConfig(bytes.NewReader(rawBody), &next) != nil {
 		return c.FailJson(ctx, constant.SettingItemErr)
 	}
 	next.CMCAPIKey = strings.TrimSpace(next.CMCAPIKey)
@@ -85,5 +83,5 @@ func (c *BaseAdminController) SaveVerifiedRateConfig(ctx echo.Context) error {
 	return c.SucJson(ctx, config.GetVerifiedRateStatus())
 }
 func (c *BaseAdminController) RefreshVerifiedRate(ctx echo.Context) error {
-	return c.SucJson(ctx, config.RefreshVerifiedRate())
+	return c.SucJson(ctx, config.RefreshVerifiedRate(ctx.QueryParam("if_due") != "true"))
 }

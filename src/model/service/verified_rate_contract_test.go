@@ -33,7 +33,6 @@ func TestVerifiedRateDiscountAndOldOrderSurvivePause(t *testing.T) {
 	cfg.Enabled = true
 	cfg.CMCAPIKey = "fake-cmc"
 	cfg.CoinGeckoAPIKey = "fake-cg"
-	cfg.ReferencePrice = 8
 	cfg.MinPrice = 6
 	cfg.MaxPrice = 10
 	raw, _ := json.Marshal(cfg)
@@ -73,7 +72,7 @@ func TestVerifiedRateDiscountAndOldOrderSurvivePause(t *testing.T) {
 	}
 	audit := persisted.RateQuote
 	checkPrice = 8.1
-	if result := config.RefreshVerifiedRate(); !result.State.Paused {
+	if result := config.RefreshVerifiedRate(true); !result.State.Paused {
 		t.Fatal("price conflict did not pause")
 	}
 	config.ResetRateCacheRuntime()
@@ -99,9 +98,9 @@ func TestVerifiedRateDiscountAndOldOrderSurvivePause(t *testing.T) {
 	}
 	// A healthy refresh restores the quote; a subsequent 503 may use it briefly.
 	checkPrice = 8
-	config.RefreshVerifiedRate()
+	config.RefreshVerifiedRate(true)
 	offline = true
-	config.RefreshVerifiedRate()
+	config.RefreshVerifiedRate(true)
 	if _, err := CreateTransaction(newCreateTransactionRequest("verified-brief-outage", 90), nil); err != nil {
 		t.Fatalf("brief outage discarded valid verified quote: %v", err)
 	}
