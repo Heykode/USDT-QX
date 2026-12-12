@@ -31,7 +31,6 @@ func TestVerifiedRateAdminConfigProtectsCredentials(t *testing.T) {
 	cfg.Enabled = true
 	cfg.CMCAPIKey = "test-cmc-secret"
 	cfg.CoinGeckoAPIKey = "test-cg-secret"
-	cfg.ReferencePrice = 7
 	cfg.MinPrice = 6
 	cfg.MaxPrice = 8
 	b, _ := json.Marshal(cfg)

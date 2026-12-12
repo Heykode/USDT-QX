@@ -1,13 +1,14 @@
 <main class="rate-settings">
   <h1 data-i18n="title">USDT 定价</h1>
   <section class="card summary" aria-labelledby="summary-title">
-    <div class="section-heading"><h2 id="summary-title" data-i18n="saved">已保存的定价</h2><span class="badge" id="status" role="status">…</span></div>
+    <div class="section-heading summary-heading"><h2 id="summary-title" data-i18n="saved">已保存的定价</h2><span id="countdown" hidden></span></div>
+    <span class="badge" id="status" role="status">…</span>
     <p id="effective" class="effective"></p>
-    <small id="as-of"></small>
-    <p id="reason" class="warning"></p>
+    <p id="summary-note" class="warning"></p>
     <div id="observations" hidden>
       <div class="section-heading"><button id="quote-toggle" type="button" aria-expanded="false" aria-controls="quote-details" data-i18n="current">报价明细</button><button id="refresh" type="button" disabled data-i18n="refresh">重新核验</button></div>
       <div id="quote-details" hidden>
+      <p id="reason" class="warning"></p>
       <p class="muted" id="empty-quotes" data-i18n="emptyQuotes">暂无报价记录</p>
       <div id="quote-values" class="quotes" hidden>
         <div><span id="primary-label" data-i18n="primaryLabel">CoinMarketCap 主报价</span><strong id="primary">—</strong><small id="primary-time"></small></div>
@@ -15,33 +16,30 @@
         <div><span data-i18n="spread">两源偏差</span><strong id="spread">—</strong></div>
       </div>
       <p id="trusted" class="muted"></p>
-      <small id="source-credit" hidden><a href="https://coinxview.com/" target="_blank" rel="noreferrer">Data: CoinXview</a> <a id="fx-credit" href="https://www.exchangerate-api.com/" target="_blank" rel="noreferrer">Rates by Exchange Rate API</a></small>
       </div>
     </div>
   </section>
   <form id="policy" class="card">
     <fieldset id="policy-fields" disabled aria-labelledby="mode-title">
       <div class="section-heading"><h2 id="mode-title" data-i18n="policy">定价方式</h2><label class="toggle"><input id="enabled" name="enabled" type="checkbox"><span data-i18n="enable">双源自动汇率</span></label></div>
-      <div class="grid">
-        <label><span data-i18n="currency">计价币种</span><select name="currency"><option value="cny">CNY</option><option value="usd">USD</option></select></label>
-        <label><span id="fixed-label" data-i18n="fallbackPrice">固定价（每 1 USDT）</span><input name="fallback_price" type="number" min="0" step="any"></label>
+      <div class="grid" id="pricing-currency">
+        <label><span data-i18n="currency">计价币种</span><select name="currency"><option value="cny" data-i18n="cny">人民币</option><option value="usd" data-i18n="usd">美元</option></select></label>
+        <label id="fixed-field"><span id="fixed-label">固定价（元 / USDT）</span><input name="fallback_price" type="number" min="0" step="any"></label>
       </div>
       <fieldset id="auto-fields" hidden disabled>
-        <label><span data-i18n="profile">报价组合</span><select name="source_profile"><option value="free" data-i18n="freeProfile">免费免 Key（核验后取低价）</option><option value="">CoinMarketCap + CoinGecko</option></select></label>
+        <label><span data-i18n="profile">报价组合</span><select name="source_profile"><option value="free" data-i18n="freeProfile">免费免密钥（核验后取低价）</option><option value="">CoinMarketCap + CoinGecko</option></select></label>
         <div class="grid" id="keyed-fields">
           <label><span data-i18n="plan">CoinGecko 接口类型</span><select name="coingecko_plan"><option value="pro" data-i18n="paid">Pro（付费套餐）</option><option value="demo" data-i18n="demo">Demo（免费测试）</option></select></label>
-          <label><span>CoinMarketCap API Key</span><input name="cmc_api_key" type="password" autocomplete="new-password" maxlength="256"></label>
-          <label><span>CoinGecko API Key</span><input name="coingecko_api_key" type="password" autocomplete="new-password" maxlength="256"></label>
+          <label><span data-i18n="cmcKey">CoinMarketCap 接口密钥</span><input name="cmc_api_key" type="password" autocomplete="new-password" maxlength="256"></label>
+          <label><span data-i18n="geckoKey">CoinGecko 接口密钥</span><input name="coingecko_api_key" type="password" autocomplete="new-password" maxlength="256"></label>
         </div>
         <h3 data-i18n="bounds">价格范围（每 1 USDT）</h3>
-        <div class="grid three">
-          <label><span data-i18n="reference">人工参考价</span><input name="reference_price" type="number" min="0" step="any" required></label>
+        <div class="grid">
           <label><span data-i18n="min">最低价</span><input name="min_price" type="number" min="0" step="any" required></label>
           <label><span data-i18n="max">最高价</span><input name="max_price" type="number" min="0" step="any" required></label>
         </div>
         <div class="grid">
           <label><span data-i18n="maxSpread">两源最大偏差（%）</span><input name="max_spread_percent" type="number" min="0.01" max="5" step="0.01" required></label>
-          <label><span data-i18n="maxJump">偏离参考价或上次可信价上限（%）</span><input name="max_jump_percent" type="number" min="0.01" max="10" step="0.01" required></label>
         </div>
         <details id="timing"><summary data-i18n="timing">刷新与有效期</summary><div class="grid three">
           <label><span data-i18n="interval">刷新间隔（秒）</span><input name="refresh_seconds" type="number" min="60" max="600" step="1" required></label>
@@ -49,7 +47,9 @@
           <label id="skew-field"><span data-i18n="skew">两源最大时间差（秒）</span><input name="max_time_skew_seconds" type="number" min="1" max="1800" step="1" required></label>
         </div></details>
         <label class="toggle fallback"><input name="fallback_enabled" type="checkbox"><span data-i18n="fallbackEnable">本单无可用自动价时，使用固定价</span></label>
-        <label id="expiry-field"><span data-i18n="fallbackExpiry">兜底截止时间（可留空）</span><input name="fallback_expires_at" type="datetime-local" step="1"></label>
+        <div class="grid" id="fallback-fields" hidden>
+          <label id="expiry-field"><span data-i18n="fallbackExpiry">兜底截止时间（可留空）</span><input name="fallback_expires_at" type="datetime-local" step="1" disabled></label>
+        </div>
       </fieldset>
       <div class="actions"><button type="submit" class="primary" data-i18n="save">保存设置</button><span id="draft" role="status" hidden data-i18n="draft">有未保存的更改</span></div>
     </fieldset>

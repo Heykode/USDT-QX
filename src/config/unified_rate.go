@@ -38,7 +38,7 @@ func InitialUSDTPolicy(get func(string) string) (VerifiedRateConfig, error) {
 	c.Enabled = auto
 	if auto && !wasDual {
 		c.SourceProfile = freeRateProfile
-		c.ReferencePrice = 0
+		c.MinPrice, c.MaxPrice = 0, 0
 	}
 	if !auto || !wasDual {
 		price := 0.0

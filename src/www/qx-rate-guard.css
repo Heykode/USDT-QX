@@ -94,17 +94,16 @@ footer { text-align: center; font-size: 12px; margin-top: 28px; }
 .rate-settings .grid.three:has(#skew-field[hidden]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .rate-settings #fixed-label, .effective, .quotes strong { font-variant-numeric: tabular-nums; }
 .rate-settings .effective { font-size: 1.25rem; line-height: 1.35; font-weight: 650; margin: 6px 0 2px; }
-.rate-settings #as-of, .rate-settings #source-credit { font-size: .8rem; }
+.rate-settings #countdown { margin-inline-start: auto; color: var(--qx-muted); font-size: .8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .rate-settings #observations, .rate-settings #timing, .rate-settings .fallback { border-top: 1px solid var(--qx-border); margin-top: 16px; padding-top: 14px; }
 .rate-settings #observations h3 { margin: 0; }
 .rate-settings .quotes { margin: 12px 0; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); }
 .rate-settings .quotes > div { min-width: 0; overflow-wrap: anywhere; padding-left: 10px; }
 .rate-settings .quotes strong { font-size: 1.1rem; }
-.rate-settings #source-credit { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .rate-settings #timing summary { width: fit-content; cursor: pointer; font-weight: 500; }
 .rate-settings #timing summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .rate-settings #timing[open] summary, .rate-settings .section-heading { margin-bottom: 12px; }
-.rate-settings #keyed-fields, .rate-settings #expiry-field { margin-top: 12px; }
+.rate-settings #keyed-fields, .rate-settings #fallback-fields { margin-top: 12px; }
 .rate-settings .toggle input { flex: none; margin: 0; }
 .rate-settings .secondary-settings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
 .rate-settings .secondary-settings > .card { min-width: 0; margin: 0; }
@@ -113,7 +112,7 @@ footer { text-align: center; font-size: 12px; margin-top: 28px; }
 .rate-settings #notice:not(:empty) { padding: 0; border: 0; margin: 12px 0 0; }
 .rate-settings #draft, .rate-settings #channels { color: var(--qx-muted); }
 .rate-settings #channels .channel { color: var(--foreground); }
-.badge[data-state=fallback] { background: color-mix(in srgb,#deaa35 20%,var(--qx-surface)); }
+.badge[data-state=warning] { background: color-mix(in srgb,#deaa35 20%,var(--qx-surface)); }
 @container pricing (max-width: 690px) {
   .rate-settings .secondary-settings { grid-template-columns: 1fr; }
   .rate-settings .card { padding: 16px; }
